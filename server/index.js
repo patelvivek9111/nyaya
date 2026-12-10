@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import multer from "multer";
 import * as store from "./store.js";
-import { ingestFile, extractText, sha256 } from "./ingest.js";
+import { ingestFile, extractText, sha256, conversionFor, attachText } from "./ingest.js";
+import { transcribe, transcribeStatus } from "./transcribe.js";
 import { seed } from "./seed.js";
 import * as ai from "./ai.js";
 import { renderReport, toCsv } from "./export.js";
@@ -15,6 +16,7 @@ import { layoutFor, renderDocx } from "./docx.js";
 import { search } from "./search.js";
 import * as auth from "./auth.js";
 import { ensureTenancy } from "./seed.js";
+import { CASE_CONTENT, removeDemoOffices } from "./offices.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
@@ -32,6 +34,18 @@ if (store.isEmpty() || process.argv.includes("--reseed") || process.argv.include
 
 // Data from before sign-in existed gets the demo offices and accounts.
 if (ensureTenancy()) console.log("Added demo offices and accounts to existing data (see README: Demo accounts).");
+// Messages from before scans and recordings could be given text.
+{
+  let n = 0;
+  for (const s of store.all("sources").filter((x) => /not available in this build/.test(x.error ?? ""))) {
+    const kind = conversionFor(s);
+    s.error = kind === "transcribe" ? "Audio/video: no text yet. Transcribe it with your office's transcription service, or attach a typed transcript. The original is preserved."
+      : kind === "ocr" ? (s.status === "empty" ? "No extractable text: probably a scanned PDF. Have Claude read it, or attach a typed transcript." : "Image: no text yet. Have Claude read it, or attach a typed transcript. The original is preserved.")
+      : s.error;
+    n += 1;
+  }
+  if (n) store.save();
+}
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => { store.flush(); process.exit(0); });
 
 const app = express();
@@ -89,7 +103,7 @@ function caseData(caseId) {
 }
 
 // ---------------------------------------------------------------------------
-app.get("/api/status", (req, res) => res.json({ ai: ai.aiStatus(), version: "0.1.0" }));
+app.get("/api/status", (req, res) => res.json({ ai: ai.aiStatus(), transcription: transcribeStatus(), version: "0.1.0" }));
 
 app.get("/api/cases", (req, res) => {
   res.json(
@@ -122,6 +136,7 @@ app.get("/api/cases/:id", wrap((req, res) => {
   res.json({
     case: c,
     ...caseData(caseId),
+    sources: store.all("sources", { caseId }).map((s) => ({ ...s, conversion: conversionFor(s) })),
     assertions: store.all("assertions", { caseId }),
     events: store.all("events", { caseId }),
     issues: store.all("issues", { caseId }),
@@ -341,6 +356,66 @@ app.patch("/api/admin/users/:id", wrap((req, res) => {
   res.json(userRow(u));
 }));
 
+// Signed-in sessions of the office's people. Ending one signs that browser
+// out at its next request.
+function agentLabel(a = "") {
+  const browser = /Edg\//.test(a) ? "Edge" : /Chrome\//.test(a) ? "Chrome" : /Firefox\//.test(a) ? "Firefox" : /Safari\//.test(a) ? "Safari" : a ? "Other browser" : "Unknown";
+  const os = /Windows/.test(a) ? "Windows" : /Mac OS X|Macintosh/.test(a) ? "macOS" : /Android/.test(a) ? "Android" : /iPhone|iPad/.test(a) ? "iOS" : /Linux/.test(a) ? "Linux" : "";
+  return os ? `${browser} on ${os}` : browser;
+}
+
+app.get("/api/admin/sessions", wrap((req, res) => {
+  requireAdmin(req);
+  const mineNow = auth.sessionIdOf(req);
+  const users = Object.fromEntries(store.all("users", { officeId: req.user.officeId }).map((u) => [u.id, u]));
+  res.json(store.all("sessions").filter((s) => users[s.userId] && auth.sessionLive(s)).map((s) => ({
+    id: s.id, userId: s.userId, name: users[s.userId].name, role: users[s.userId].role,
+    startedAt: s.createdAt, lastSeen: new Date(s.lastSeen).toISOString(), expiresAt: new Date(s.expiresAt).toISOString(),
+    ip: s.ip ?? null, device: agentLabel(s.agent), current: s.id === mineNow,
+  })).sort((a, b) => b.lastSeen.localeCompare(a.lastSeen)));
+}));
+
+app.delete("/api/admin/sessions/:sid", wrap((req, res) => {
+  requireAdmin(req);
+  const s = store.get("sessions", req.params.sid);
+  const u = s && store.get("users", s.userId);
+  if (!u || u.officeId !== req.user.officeId) throw Object.assign(new Error("Session not found."), { status: 404 });
+  if (s.id === auth.sessionIdOf(req)) throw bad("This is your own session: use Sign out.");
+  store.remove("sessions", (x) => x.id === s.id);
+  store.audit(officeLog(), actor(req), "auth.session_ended", u.id, { username: u.username, device: agentLabel(s.agent), ip: s.ip ?? null });
+  res.json({ ok: true });
+}));
+
+app.post("/api/admin/users/:id/signout", wrap((req, res) => {
+  requireAdmin(req);
+  const u = need("users", req.params.id);
+  const mineNow = auth.sessionIdOf(req);
+  const n = store.all("sessions", { userId: u.id }).filter((s) => s.id !== mineNow).length;
+  store.remove("sessions", (s) => s.userId === u.id && s.id !== mineNow);
+  store.audit(officeLog(), actor(req), "auth.signed_out_everywhere", u.id, { username: u.username, sessions: n });
+  res.json({ ended: n });
+}));
+
+// Expired sessions are cleared out every hour.
+setInterval(() => { const now = Date.now(); if (store.all("sessions").some((s) => !auth.sessionLive(s, now))) store.remove("sessions", (s) => !auth.sessionLive(s, now)); }, 3600e3).unref();
+
+// Once a real office exists, its administrator can delete the demo offices
+// (whose shared password is public) with all their cases and accounts.
+app.get("/api/admin/demo", wrap((req, res) => {
+  requireAdmin(req);
+  const demo = store.all("offices").filter((o) => o.demo);
+  res.json({ canRemove: !store.get("offices", req.user.officeId)?.demo, offices: demo.map((o) => ({ name: o.name, users: store.all("users", { officeId: o.id }).length, cases: store.all("cases", { officeId: o.id }).length })) });
+}));
+
+app.post("/api/admin/demo/remove", wrap((req, res) => {
+  requireAdmin(req);
+  if (store.get("offices", req.user.officeId)?.demo) throw Object.assign(new Error("Demo offices can only be removed by an administrator of a real office (create one with npm run setup)."), { status: 403 });
+  if (String(req.body.confirm ?? "").trim().toLowerCase() !== "remove demo") throw bad('Type "remove demo" to confirm.');
+  const counts = removeDemoOffices(actor(req), officeLog());
+  if (!counts) throw bad("There are no demo offices.");
+  res.json(counts);
+}));
+
 app.patch("/api/admin/office", wrap((req, res) => {
   requireAdmin(req);
   const o = need("offices", req.user.officeId);
@@ -425,7 +500,6 @@ app.get("/api/admin/retention", wrap((req, res) => {
   res.json({ years, cases: store.all("cases").filter((c) => c.officeId === req.user.officeId).map((c) => retentionRow(c, years)) });
 }));
 
-const CASE_CONTENT = ["sources", "passages", "assertions", "events", "issues", "contradictions", "disclosures", "qa", "tables", "documents", "revisions", "incoming"];
 
 app.post("/api/admin/retention/:id/dispose", wrap((req, res) => {
   requireAdmin(req);
@@ -529,6 +603,47 @@ app.get("/api/sources/:id/original", wrap((req, res) => {
   const s = need("sources", req.params.id);
   store.audit(s.caseId, actor(req), "source.original_viewed", s.id, { name: s.name });
   res.attachment(s.name).type(path.extname(s.name) || "application/octet-stream").send(store.readFile(s.storedAs));
+}));
+
+// Getting text for scans, photos and recordings. Each sends the original to
+// an outside service, so a person starts it; the text is labelled with where
+// it came from and the original file remains the evidence.
+function needsText(s, kind) {
+  const conv = conversionFor(s);
+  if (s.passageCount > 0) throw conflict("This source already has text.");
+  if (kind && conv !== kind) throw bad(kind === "ocr" ? "Only scanned PDFs and photos can be read this way." : "Only audio and video can be transcribed.");
+}
+
+app.post("/api/sources/:id/read", wrap(async (req, res) => {
+  const s = need("sources", req.params.id);
+  needsText(s, "ocr");
+  if (ai.aiStatus().mode !== "claude") throw bad("Reading scans needs Claude, which is not configured (offline mode). Attach a typed transcript instead.");
+  const r = await ai.readScanned({ buffer: store.readFile(s.storedAs), ext: path.extname(s.name).toLowerCase(), name: s.name });
+  attachText({ source: s, pages: r.pages, textFrom: { method: "ocr", model: r.model, illegible: r.illegible, notes: r.notes }, actor: actor(req) });
+  res.json(s);
+}));
+
+app.post("/api/sources/:id/transcribe", wrap(async (req, res) => {
+  const s = need("sources", req.params.id);
+  needsText(s, "transcribe");
+  const r = await transcribe({ buffer: store.readFile(s.storedAs), name: s.name, mime: s.mime });
+  attachText({ source: s, pages: [r.text], textFrom: { method: "transcription", service: r.service, model: r.model, language: r.language, duration: r.duration }, actor: actor(req) });
+  res.json(s);
+}));
+
+// A transcript typed or prepared by a person (or an outside transcription
+// firm). Text or a file; "[00:01:23] SPEAKER: words" lines become timecoded
+// passages and "[Page 2]" lines start a new page.
+app.post("/api/sources/:id/transcript", upload.single("file"), wrap(async (req, res) => {
+  const s = need("sources", req.params.id);
+  needsText(s, null);
+  const preparedBy = String(req.body.preparedBy ?? "").trim().slice(0, 200);
+  let pages;
+  if (req.file) pages = await extractText(req.file.buffer, Buffer.from(req.file.originalname, "latin1").toString("utf8"), req.file.mimetype);
+  else pages = [String(req.body.text ?? "")];
+  if (!pages.join("").trim()) throw bad("The transcript is empty.");
+  attachText({ source: s, pages, textFrom: { method: "manual", preparedBy: preparedBy || null, file: req.file ? Buffer.from(req.file.originalname, "latin1").toString("utf8") : null }, actor: actor(req) });
+  res.json(s);
 }));
 
 app.post("/api/sources/:id/analyze", wrap(async (req, res) => {
@@ -908,6 +1023,7 @@ function caseRecord(caseId) {
   return {
     case: store.get("cases", caseId),
     ...caseData(caseId),
+    sources: store.all("sources", { caseId }).map((s) => ({ ...s, conversion: conversionFor(s) })),
     assertions: store.all("assertions", { caseId }),
     events: store.all("events", { caseId }),
     issues: store.all("issues", { caseId }),
@@ -1591,6 +1707,7 @@ app.get("/api/cases/:id/export/:kind.csv", wrap((req, res) => {
 app.post("/api/admin/reseed", wrap(async (req, res) => {
   requireAdmin(req);
   if (!store.get("offices", req.user.officeId)?.demo) throw Object.assign(new Error("Resetting data is only available in the demo office."), { status: 403 });
+  if (store.all("offices").some((o) => !o.demo)) throw Object.assign(new Error("A real office exists, so demo data can no longer be reset (it would erase that office too)."), { status: 403 });
   await seed();
   res.json({ ok: true });
 }));

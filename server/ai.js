@@ -749,3 +749,76 @@ export async function reviewIncoming({ caseRec, sources, passages, name, text, s
   }
   return { mode: "offline", model: null, claims };
 }
+
+// ---------------------------------------------------------------------------
+// Reading scanned PDFs and photos (OCR). Claude transcribes the text exactly
+// as it appears; nothing is summarised or corrected. The original file stays
+// the evidence; the text is marked as machine-read so people check it.
+
+export const OCR_IMAGE_TYPES = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp" };
+
+const OCR_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["pages", "notes"],
+  properties: {
+    pages: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["page", "text", "illegible"],
+        properties: {
+          page: { type: "integer" },
+          text: { type: "string" },
+          illegible: { type: "integer", description: "How many places were marked [illegible]" },
+        },
+      },
+    },
+    notes: { type: "string", description: "Handwriting, stamps, redactions, poor scan quality or anything a reviewer should know. Empty if none." },
+  },
+};
+
+const OCR_SYSTEM = `You transcribe scanned documents and photographs for a legal evidence record. The transcription is checked against the original by a person and cited in court work, so it must be exact.
+
+Rules:
+- Copy the text exactly as it appears: same words, spelling, numbers, punctuation and line order. Do not correct errors, summarise, translate or fill gaps.
+- Where text cannot be read, write [illegible]. Where a word is uncertain, write your best reading followed by [?].
+- Describe non-text marks in square brackets where they appear, briefly: [signature], [stamp: RECEIVED MAR 18 2026], [redacted], [handwritten: ...], [checkbox ticked].
+- Keep paragraphs separated by a blank line. One entry per page, numbered from 1.
+- A photograph of a scene with no text: describe nothing; return the page with text "[no text]".
+- Never add commentary inside the text; put observations about quality or handwriting in notes.`;
+
+export async function readScanned({ buffer, ext, name }) {
+  if (!client) throw new Error("Reading scans needs Claude. Set ANTHROPIC_API_KEY, or attach a typed transcript instead.");
+  const block = ext === ".pdf"
+    ? { type: "document", source: { type: "base64", media_type: "application/pdf", data: buffer.toString("base64") } }
+    : { type: "image", source: { type: "base64", media_type: OCR_IMAGE_TYPES[ext], data: buffer.toString("base64") } };
+  if (ext !== ".pdf" && !OCR_IMAGE_TYPES[ext]) throw new Error(`Claude cannot read ${ext} images. Convert the file to PDF, PNG or JPEG, or attach a typed transcript.`);
+  if (buffer.length > 30 * 1024 * 1024) throw new Error("The file is larger than 30 MB. Split it, or attach a typed transcript.");
+  let response;
+  try {
+    response = await client.beta.messages.create({
+      model: MODEL,
+      max_tokens: 32000,
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+      system: OCR_SYSTEM,
+      output_config: { effort: "low", format: { type: "json_schema", schema: OCR_SCHEMA } },
+      messages: [{ role: "user", content: [block, { type: "text", text: `Transcribe "${name}" page by page.` }] }],
+    }, { timeout: 15 * 60e3 }); // long documents: allow up to 15 minutes
+  } catch (err) {
+    if (err instanceof Anthropic.APIError) throw new Error(`Claude could not read the file (${err.status ?? "error"}): ${err.message}`);
+    throw err;
+  }
+  if (response.stop_reason === "refusal") throw new Error("Claude declined to read this file.");
+  if (response.stop_reason === "max_tokens") throw new Error("The document is too long to read in one go. Split it into smaller files.");
+  const data = JSON.parse(response.content.filter((b) => b.type === "text").map((b) => b.text).join(""));
+  const pages = data.pages.sort((a, b) => a.page - b.page);
+  return {
+    pages: pages.map((p) => (p.text.trim() === "[no text]" ? "" : p.text)),
+    illegible: pages.reduce((n, p) => n + p.illegible, 0),
+    notes: data.notes,
+    model: response.model,
+  };
+}

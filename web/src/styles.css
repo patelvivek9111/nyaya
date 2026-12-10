@@ -163,11 +163,15 @@ label.field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; 
 .content { max-width: 1160px; margin: 0 auto; padding: 36px 44px 80px; }
 
 /* ---------- Typography blocks ---------- */
-.page-head { display: flex; align-items: flex-end; gap: 24px; margin-bottom: 28px; }
-.page-head > div:first-child { flex: 1; min-width: 0; }
+/* The title keeps at least 320px; when the actions do not fit beside it they
+   move to their own row instead of squeezing the title. */
+.page-head { display: flex; align-items: flex-end; gap: 16px 24px; margin-bottom: 28px; flex-wrap: wrap; }
+.page-head > div:first-child { flex: 1 1 320px; min-width: 0; }
+.page-head h1 { overflow-wrap: anywhere; }
 .page-head h1 { font: 420 32px/1.15 var(--serif); letter-spacing: -.015em; }
 .page-head .sub { color: var(--muted); margin-top: 8px; max-width: 700px; font-size: 14px; line-height: 1.55; }
-.page-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.page-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; max-width: 100%; }
+@media (max-width: 700px) { .page-head h1 { font-size: 26px; } .page-actions .btn { padding-inline: 10px; } }
 .eyebrow { font-size: 11px; font-weight: 550; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
 .muted { color: var(--muted); }
 .faint { color: var(--faint); }

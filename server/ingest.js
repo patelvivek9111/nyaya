@@ -10,7 +10,20 @@ import * as store from "./store.js";
 const require = createRequire(import.meta.url);
 
 const TEXT_EXT = new Set([".txt", ".md", ".csv", ".eml", ".log", ".json", ".html", ".htm"]);
-const MEDIA_EXT = new Set([".mp3", ".wav", ".m4a", ".mp4", ".mov", ".avi", ".webm", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".heic"]);
+const AUDIO_VIDEO = new Set([".mp3", ".wav", ".m4a", ".mp4", ".mov", ".avi", ".webm", ".ogg", ".flac", ".mpeg", ".mpga"]);
+const IMAGES = new Set([".jpg", ".jpeg", ".png", ".gif", ".webp", ".tif", ".tiff", ".heic"]);
+const MEDIA_EXT = new Set([...AUDIO_VIDEO, ...IMAGES]);
+
+// How the text of a source with none could be obtained: "ocr" (scanned PDF
+// or photo, read by Claude), "transcribe" (audio/video, by the configured
+// speech service), or null. A typed transcript can always be attached.
+export function conversionFor(source) {
+  if (source.passageCount > 0 || source.status === "duplicate") return null;
+  const ext = path.extname(source.name).toLowerCase();
+  if (AUDIO_VIDEO.has(ext)) return "transcribe";
+  if (IMAGES.has(ext) || ext === ".pdf") return "ocr";
+  return null;
+}
 
 export function sha256(buf) {
   return crypto.createHash("sha256").update(buf).digest("hex");
@@ -195,7 +208,9 @@ export async function ingestFile({ caseId, originalName, buffer, mime, meta = {}
       source.error = `Identical content (SHA-256) to ${existing.name}. Not re-indexed.`;
     } else if (MEDIA_EXT.has(ext)) {
       source.status = "unsupported";
-      source.error = "Audio, video and image processing (transcription / OCR) is not available in this build. The original is preserved but not searchable.";
+      source.error = AUDIO_VIDEO.has(ext)
+        ? "Audio/video: no text yet. Transcribe it with your office's transcription service, or attach a typed transcript. The original is preserved."
+        : "Image: no text yet. Have Claude read it, or attach a typed transcript. The original is preserved.";
     } else {
       let pages;
       if (ext === ".pdf") pages = await extractPdf(buffer);
@@ -208,7 +223,7 @@ export async function ingestFile({ caseId, originalName, buffer, mime, meta = {}
       if (parts.length === 0) {
         source.status = "empty";
         source.error = ext === ".pdf"
-          ? "No extractable text. This may be a scanned PDF that needs OCR (not available in this build)."
+          ? "No extractable text: probably a scanned PDF. Have Claude read it, or attach a typed transcript."
           : "File contains no text.";
       } else {
         source.passageCount = storePassages(caseId, source, parts);
@@ -226,6 +241,24 @@ export async function ingestFile({ caseId, originalName, buffer, mime, meta = {}
     sha256: hash,
     passages: source.passageCount,
   }, { persist: false });
+  store.save();
+  return source;
+}
+
+// Text obtained for a source after upload: read by Claude from a scan, from a
+// transcription service, or typed by a person. The original file stays the
+// evidence; `textFrom` records exactly where the text came from so every
+// citation to it can say so.
+export function attachText({ source, pages, textFrom, actor }) {
+  if (source.passageCount > 0) throw Object.assign(new Error("This source already has text. Its passages may be cited, so they are not replaced."), { status: 409 });
+  const parts = splitPassages(pages);
+  if (!parts.length) throw Object.assign(new Error("No text was found."), { status: 422 });
+  source.passageCount = storePassages(source.caseId, source, parts);
+  source.pageCount = Math.max(pages.length, ...parts.map((p) => p.page), 0);
+  source.status = "processed";
+  source.error = null;
+  source.textFrom = { ...textFrom, by: actor?.name ?? "system", role: actor?.role ?? "system", at: new Date().toISOString() };
+  store.audit(source.caseId, actor, "source.text_added", source.id, { name: source.name, method: textFrom.method, model: textFrom.model ?? null, service: textFrom.service ?? null, passages: source.passageCount, ...(textFrom.illegible ? { illegible: textFrom.illegible } : {}) }, { persist: false });
   store.save();
   return source;
 }

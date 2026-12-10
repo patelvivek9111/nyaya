@@ -36,7 +36,8 @@ export function checkPassword(pw, stored) {
   const [kind, salt, hash] = String(stored ?? "").split("$");
   if (kind !== "scrypt" || !salt || !hash) return false;
   const got = crypto.scryptSync(String(pw), Buffer.from(salt, "hex"), 32, { N: 16384, r: 8, p: 1 });
-  return crypto.timingSafeEqual(got, Buffer.from(hash, "hex"));
+  const want = Buffer.from(hash, "hex");
+  return want.length === got.length && crypto.timingSafeEqual(got, want);
 }
 
 export function passwordProblem(pw) {
@@ -70,6 +71,14 @@ export function endSession(req, res) {
   res.clearCookie(COOKIE, { path: "/" });
 }
 
+// The stored id of the session this request belongs to.
+export function sessionIdOf(req) {
+  const t = parseCookies(req.get("cookie"))[COOKIE];
+  return t ? tokenHash(t) : null;
+}
+
+export const sessionLive = (s, now = Date.now()) => now <= s.expiresAt && now - s.lastSeen <= IDLE_MS;
+
 export function endAllSessions(userId) {
   store.remove("sessions", (s) => s.userId === userId);
 }
@@ -92,13 +101,15 @@ function userFromRequest(req) {
 }
 
 // Wrong passwords, lockout and the audit entry for each attempt.
+const DUMMY_HASH = `scrypt$${"00".repeat(16)}$${"00".repeat(32)}`;
+
 export function attemptLogin(username, password) {
   const u = store.all("users").find((x) => x.username.toLowerCase() === String(username ?? "").trim().toLowerCase());
   const office = u ? `office:${u.officeId}` : "office:unknown";
   const sys = { name: String(username ?? "").slice(0, 80) || "(blank)", role: "sign-in" };
   if (!u || !u.active) {
     // Same work as a real check, so timing does not reveal which usernames exist.
-    checkPassword(password, "scrypt$00$00");
+    checkPassword(password, DUMMY_HASH);
     store.audit(office, sys, "auth.failed", u?.id ?? "unknown", { reason: u ? "account disabled" : "unknown user" });
     return { error: "Wrong username or password." };
   }

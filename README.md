@@ -30,12 +30,23 @@ Local test accounts for the fictional demo cases only. Password for all: `nyaya-
 | | `mchen` | M. Chen, Associate | Can edit *Ramirez* |
 | | `dpatel` | D. Patel, Paralegal | View only on *Ramirez* |
 
+### Setting up a real office
+
+With the server stopped:
+
+```
+npm run setup -- --office "Riverbend County District Attorney" --admin jsmith --name "J. Smith" --role "Chief Deputy DA" --remove-demo
+```
+
+This creates the office and its first administrator, prints a temporary password once (it must be changed at first sign-in), and with `--remove-demo` deletes the demo offices, their accounts and cases. An administrator of a real office can also remove the demo offices later under **Office administration → Office rules**. On an empty data folder, running setup first means no demo data is ever created.
+
 ### Security settings
 
 | Variable | What it does |
 |---|---|
 | `NYAYA_DATA_KEY` | 32-byte key (64 hex characters or base64) that encrypts every record and evidence file. Keep it in a secrets manager. Without it, a key file `data/nyaya.key` is created, which protects copies of the database but not a copy of the whole data folder. |
 | `NYAYA_ANCHOR_DIR` | Folder for automatic audit checkpoints (hourly and at start-up). Point it at storage the Nyaya server cannot rewrite: a write-once bucket or another machine's share. Every integrity check compares the log with all of them. |
+| `NYAYA_TRANSCRIBE_URL` | Speech-to-text service for audio and video, using the common OpenAI-compatible `/audio/transcriptions` API. A self-hosted Whisper server (faster-whisper-server, whisper.cpp, LocalAI) keeps recordings inside your network. Optional: `NYAYA_TRANSCRIBE_KEY` (bearer token) and `NYAYA_TRANSCRIBE_MODEL` (default `whisper-1`). |
 
 Data from an earlier version (`data/db.json`) is imported into the encrypted database on first start and given the demo offices; the plaintext file is renamed `db.json.migrated`. Delete it once you have checked the data.
 
@@ -88,6 +99,7 @@ Click any **¶ citation chip** anywhere to open the source viewer at that passag
 
 ## Security and records
 
+- **Sessions.** Administrators see who is signed in, on which device, and can sign anyone out on one device or everywhere.
 - **Sign-in.** Accounts are created by an office administrator with a temporary password the person must change (at least 12 characters). Passwords are stored as scrypt hashes. Sessions are HttpOnly, SameSite=Strict cookies that end after 12 hours or 2 hours idle. Five wrong passwords lock an account for 15 minutes. Changes need an `X-Requested-With` header, which blocks cross-site request forgery. Every sign-in, failure, lockout and account change is audited.
 - **Offices and cases.** Each office is a separate tenant: its cases, templates, precedents, people and office audit log are invisible to other offices. Within an office, only a case's members (with *edit* or *view only* access) and the office's administrators can open it. Records outside a person's reach are reported as not found.
 - **Roles.** An administrator sets each person's role. Attorney roles record disclosure decisions, mark drafts final and approve templates; nobody can change their own role.
@@ -102,8 +114,8 @@ Click any **¶ citation chip** anywhere to open the source viewer at that passag
 - **No single sign-on or two-factor authentication.** Most offices will want sign-in through their identity provider (Azure AD / Entra ID, Okta) with multi-factor authentication. Which provider is the office's decision; the session and access model above stays the same.
 - **Retention periods are a setting, not legal advice.** Agree them with the office's records officer and the rules that apply (for example CJIS and state records schedules).
 - **Not yet assessed** for CJIS Security Policy compliance or by an independent security review.
-- Audio/video transcription and OCR of scanned documents are not implemented: those files are preserved and flagged, not indexed.
-- Demo offices and accounts must be removed before real use.
+- **Scans, photos and recordings** get text only when a person asks: **Read with Claude** (scans and photos; needs Claude), **Transcribe** (needs `NYAYA_TRANSCRIBE_URL`), or **Add transcript** (typed or from a transcription firm; timecodes and speakers recognised). The text is labelled as machine-read or added by a person, existing text is never replaced, and every addition is audited. Machine transcripts do not identify speakers; TIFF and HEIC photos must be converted before Claude can read them.
+- Demo offices and accounts must be removed before real use (`npm run setup -- --remove-demo`, or Office administration).
 ## Layout
 
 ```
@@ -111,6 +123,9 @@ server/
   index.js    Express API + static hosting
   store.js    encrypted SQLite store and hash-chained audit log
   auth.js     sign-in, sessions and access checks
+  offices.js  creating offices, removing demo offices
+  setup.js    command-line setup (npm run setup)
+  transcribe.js  speech-to-text service connector
   ingest.js   hashing, dedupe, PDF/DOCX/text extraction, passage splitting
   search.js   BM25 retrieval
   ai.js       Claude (structured output, citation validation) + offline fallbacks

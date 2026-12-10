@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Download, X } from "lucide-react";
 import { api } from "./api.js";
 import { ErrorNote, Pill, fmtDate, label, useAction, useCase } from "./ui.jsx";
+import { textFromLabel } from "./views/Evidence.jsx";
 
 // Source viewer: the original text of a source, passage by passage, with the
 // cited passage highlighted. Every passage can be linked into the case model.
@@ -45,6 +46,7 @@ export default function SourceDrawer({ sourceId, passageId, onClose }) {
         <span className="muted small">Viewing the original is logged.</span>
       </div>
       {s.error && <div className={`notice ${s.status === "duplicate" ? "notice-warn" : "notice-bad"}`}>{s.error}{dupOf && <> <button className="link" onClick={() => ctx.openSource(dupOf.id)}>Open original</button></>}</div>}
+      {s.textFrom && <div className="notice notice-warn">{textFromLabel(s.textFrom)}</div>}
       <div className="passages" ref={ref}>
         {passages.map((p) => (
           <PassageRow key={p.id} p={p} active={active === p.id} onSelect={() => setActive(active === p.id ? null : p.id)} />
