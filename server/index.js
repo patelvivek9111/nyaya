@@ -4,38 +4,63 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import multer from "multer";
 import * as store from "./store.js";
-import { ingestFile } from "./ingest.js";
+import { ingestFile, extractText, sha256 } from "./ingest.js";
 import { seed } from "./seed.js";
 import * as ai from "./ai.js";
 import { renderReport, toCsv } from "./export.js";
 import { TEMPLATES, cellKey, needsFill, rowsFor, slug } from "./tables.js";
+import crypto from "node:crypto";
+import * as drafts from "./drafts.js";
+import { layoutFor, renderDocx } from "./docx.js";
+import { search } from "./search.js";
+import * as auth from "./auth.js";
+import { ensureTenancy } from "./seed.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
 
 store.load();
 if (store.isEmpty() || process.argv.includes("--reseed") || process.argv.includes("--reseed-only")) {
-  const dbFile = path.join(store.DATA_DIR, "db.json");
-  if (!store.isEmpty() && fs.existsSync(dbFile)) {
-    fs.copyFileSync(dbFile, path.join(store.DATA_DIR, "db.backup.json"));
-    console.log("Saved previous data to data/db.backup.json");
+  if (!store.isEmpty()) {
+    store.backup(path.join(store.DATA_DIR, "nyaya.backup.db"));
+    console.log("Saved previous data to data/nyaya.backup.db");
   }
   await seed();
   console.log("Seeded demo cases.");
   if (process.argv.includes("--reseed-only")) process.exit(0);
 }
 
+// Data from before sign-in existed gets the demo offices and accounts.
+if (ensureTenancy()) console.log("Added demo offices and accounts to existing data (see README: Demo accounts).");
+for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => { store.flush(); process.exit(0); });
+
 const app = express();
+app.disable("x-powered-by");
 app.use(express.json({ limit: "2mb" }));
+app.use((req, res, next) => {
+  res.set({ "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer" });
+  next();
+});
+app.use(auth.sessionMiddleware);
+app.use("/api", auth.csrfGuard);
+// Everything under /api needs a signed-in user, except status and sign-in.
+const OPEN = new Set(["/status", "/auth/login", "/auth/demo"]);
+app.use("/api", (req, res, next) => {
+  if (OPEN.has(req.path) || req.user) return next();
+  res.status(401).json({ error: "Sign in first." });
+});
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024, files: 50 } });
 
-// "Acting as" identity. This is a prototype stand-in for real authentication;
-// it attributes audit entries but does not enforce access control.
+// The signed-in user, as recorded in audit entries and on records.
 function actor(req) {
-  const name = decodeURIComponent(req.get("x-nyaya-user") || "Unknown user");
-  const role = decodeURIComponent(req.get("x-nyaya-role") || "Unknown role");
-  return { name, role };
+  const u = req.user;
+  return u ? { id: u.id, name: u.name, role: u.role } : { name: "system", role: "system" };
 }
+// Office-wide records (templates, precedents) of the signed-in user's office.
+const mine = (col) => store.all(col).filter((x) => x.officeId === auth.current()?.officeId);
+const mineGet = (col, id) => mine(col).find((x) => x.id === id) ?? null;
+const officeLog = () => `office:${auth.current()?.officeId}`;
+const requireAdmin = (req) => { if (!req.user?.admin) throw Object.assign(new Error("Only an office administrator can do this."), { status: 403 }); };
 
 const wrap = (fn) => (req, res) =>
   Promise.resolve()
@@ -48,6 +73,7 @@ const wrap = (fn) => (req, res) =>
 function need(collection, id) {
   const rec = store.get(collection, id);
   if (!rec) throw Object.assign(new Error(`${collection} ${id} not found`), { status: 404 });
+  auth.checkRecord(collection, rec);
   return rec;
 }
 
@@ -67,7 +93,8 @@ app.get("/api/status", (req, res) => res.json({ ai: ai.aiStatus(), version: "0.1
 
 app.get("/api/cases", (req, res) => {
   res.json(
-    store.all("cases").map((c) => ({
+    store.all("cases").filter((c) => auth.caseAccess(req.user, c)).map((c) => ({
+      access: auth.caseAccess(req.user, c),
       ...c,
       counts: {
         sources: store.all("sources", { caseId: c.id }).length,
@@ -84,7 +111,7 @@ app.post("/api/cases", wrap((req, res) => {
   const { mode, title, caseNumber = "", jurisdiction = "", matterType = "" } = req.body;
   if (!["prosecution", "professional"].includes(mode)) throw bad("mode must be prosecution or professional");
   if (!title?.trim()) throw bad("title is required");
-  const c = store.insert("cases", { mode, title: title.trim(), caseNumber, jurisdiction, matterType, status: "Open", createdAt: new Date().toISOString(), team: [], deadlines: [], expected: [] });
+  const c = store.insert("cases", { mode, title: title.trim(), caseNumber, jurisdiction, matterType, status: "Open", createdAt: new Date().toISOString(), team: [{ name: req.user.name, role: req.user.role }], deadlines: [], expected: [], officeId: req.user.officeId, members: [{ userId: req.user.id, access: "edit" }] });
   store.audit(c.id, actor(req), "case.created", c.id, { title: c.title });
   res.json(c);
 }));
@@ -101,7 +128,8 @@ app.get("/api/cases/:id", wrap((req, res) => {
     contradictions: store.all("contradictions", { caseId }),
     disclosures: store.all("disclosures", { caseId }),
     qa: store.all("qa", { caseId }).slice(-30),
-    tables: store.all("tables", { caseId }),
+    tables: store.all("tables", { caseId }).filter((t) => !t.archived),
+    archivedTables: store.all("tables", { caseId }).filter((t) => t.archived),
     templates: Object.entries(TEMPLATES).filter(([, t]) => !t.mode || t.mode === c.mode).map(([id, t]) => ({ id, title: t.title, columns: t.columns })),
   });
 }));
@@ -111,6 +139,8 @@ app.patch("/api/cases/:id", wrap((req, res) => {
   const allowed = ["title", "caseNumber", "jurisdiction", "matterType", "status", "expected", "deadlines", "team"];
   const patch = Object.fromEntries(Object.entries(req.body).filter(([k]) => allowed.includes(k)));
   const before = Object.fromEntries(Object.keys(patch).map((k) => [k, c[k]]));
+  // Retention runs from the date a case is closed.
+  if (patch.status != null) patch.closedAt = CLOSED.test(patch.status) ? (CLOSED.test(c.status ?? "") ? c.closedAt : new Date().toISOString()) : null;
   store.update("cases", c.id, patch);
   store.audit(c.id, actor(req), "case.updated", c.id, { before, after: patch });
   res.json(c);
@@ -131,8 +161,11 @@ app.put("/api/cases/:id/board", wrap((req, res) => {
   };
   const ids = (xs) => new Set(xs.map((x) => x.id));
   const diff = (a, b) => [...ids(a)].filter((id) => !ids(b).has(id));
+  const prevNote = Object.fromEntries(prev.notes.map((n) => [n.id, n]));
   const changes = {
-    notesAdded: diff(clean.notes, prev.notes), notesRemoved: diff(prev.notes, clean.notes),
+    notesAdded: clean.notes.filter((n) => !prevNote[n.id]).map((n) => n.text.slice(0, 300)),
+    notesRemoved: prev.notes.filter((n) => !ids(clean.notes).has(n.id)).map((n) => n.text.slice(0, 300)),
+    notesEdited: clean.notes.filter((n) => prevNote[n.id] && prevNote[n.id].text !== n.text).map((n) => ({ before: prevNote[n.id].text.slice(0, 300), after: n.text.slice(0, 300) })),
     linksAdded: clean.links.filter((l) => !ids(prev.links).has(l.id)).map((l) => `${l.from} → ${l.to}${l.label ? ` (${l.label})` : ""}`),
     linksRemoved: diff(prev.links, clean.links),
   };
@@ -144,6 +177,338 @@ app.put("/api/cases/:id/board", wrap((req, res) => {
 app.get("/api/cases/:id/audit", wrap((req, res) => {
   need("cases", req.params.id);
   res.json(store.all("audit", { caseId: req.params.id }).slice().reverse());
+}));
+
+// ---------------------------------------------------------------------------
+// Audit integrity and checkpoints
+
+// Where in the log a problem is, without revealing another office's cases.
+function visibleWhere(at) {
+  if (!at) return null;
+  const c = store.get("cases", at.caseId);
+  const mineToo = auth.caseAccess(auth.current(), c) || at.caseId === officeLog();
+  return mineToo ? at : { index: at.index, at: at.at, action: "(entry outside your office)", caseId: "(hidden)" };
+}
+
+app.get("/api/audit/verify", wrap((req, res) => {
+  const r = store.verifyAudit();
+  const anchors = anchorCheck();
+  const out = { ...r, at: visibleWhere(r.at), anchors };
+  if (r.ok && !anchors.ok) Object.assign(out, { ok: false, problem: anchors.problem });
+  store.audit(officeLog(), actor(req), "audit.verified", "audit", { ok: out.ok, entries: r.entries, problem: out.problem ?? null });
+  res.json(out);
+}));
+
+// A checkpoint is the entry count and the newest fingerprint at one moment.
+// Kept outside Nyaya (printed, emailed, on other storage), it later proves
+// the log up to that point was not rewritten, even by someone with full
+// access to the server.
+function checkpoint() {
+  const r = store.verifyAudit();
+  return { kind: "nyaya-audit-checkpoint", entries: r.entries, head: r.head ?? store.verifyAudit().head, at: new Date().toISOString(), intact: r.ok };
+}
+
+app.get("/api/audit/checkpoint", wrap((req, res) => {
+  const cp = checkpoint();
+  store.audit(officeLog(), actor(req), "audit.checkpoint_downloaded", "audit", { entries: cp.entries, head: cp.head });
+  res.attachment(`nyaya-audit-checkpoint-${cp.at.slice(0, 10)}.json`).json(cp);
+}));
+
+app.post("/api/audit/compare", wrap((req, res) => {
+  const { entries, head } = req.body ?? {};
+  if (!Number.isInteger(Number(entries)) || !/^[0-9a-f]{64}$/.test(String(head))) throw bad("That is not a Nyaya audit checkpoint.");
+  const r = store.matchCheckpoint({ entries, head });
+  store.audit(officeLog(), actor(req), "audit.checkpoint_compared", "audit", { entries: Number(entries), ok: r.ok });
+  res.json(r);
+}));
+
+// Automatic anchoring: with NYAYA_ANCHOR_DIR set (ideally storage the Nyaya
+// server cannot rewrite, such as a write-once bucket or another machine's
+// share), a checkpoint is appended there every hour and at start-up, and
+// every integrity check compares the log against all of them.
+const ANCHOR_DIR = process.env.NYAYA_ANCHOR_DIR ? path.resolve(process.env.NYAYA_ANCHOR_DIR) : null;
+const ANCHOR_FILE = ANCHOR_DIR && path.join(ANCHOR_DIR, "nyaya-audit-anchors.jsonl");
+function writeAnchor() {
+  if (!ANCHOR_FILE) return;
+  try {
+    fs.mkdirSync(ANCHOR_DIR, { recursive: true });
+    const cp = checkpoint();
+    if (cp.entries) fs.appendFileSync(ANCHOR_FILE, `${JSON.stringify(cp)}\n`);
+  } catch (e) { console.error(`Could not write audit anchor: ${e.message}`); }
+}
+function anchorCheck() {
+  if (!ANCHOR_FILE) return { ok: true, configured: false };
+  let lines = [];
+  try { lines = fs.readFileSync(ANCHOR_FILE, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return { ok: true, configured: true, checked: 0 }; }
+  for (const cp of lines) {
+    const r = store.matchCheckpoint(cp);
+    if (!r.ok) return { ok: false, configured: true, checked: lines.length, problem: `An automatic checkpoint from ${cp.at} no longer matches. ${r.problem}` };
+  }
+  return { ok: true, configured: true, checked: lines.length, last: lines.at(-1)?.at ?? null };
+}
+writeAnchor();
+setInterval(writeAnchor, 3600e3).unref();
+
+// ---------------------------------------------------------------------------
+// Sign-in
+
+app.post("/api/auth/login", wrap((req, res) => {
+  const r = auth.attemptLogin(req.body?.username, req.body?.password);
+  if (r.error) return res.status(401).json({ error: r.error });
+  auth.startSession(res, r.user, req);
+  res.json(auth.publicUser(r.user));
+}));
+
+app.post("/api/auth/logout", wrap((req, res) => {
+  store.audit(officeLog(), actor(req), "auth.signed_out", req.user.id, {});
+  auth.endSession(req, res);
+  res.json({ ok: true });
+}));
+
+app.get("/api/auth/me", wrap((req, res) => res.json(auth.publicUser(req.user))));
+
+// Demo accounts are listed on the sign-in page only while demo offices exist.
+app.get("/api/auth/demo", wrap((req, res) => {
+  const demo = store.all("offices").filter((o) => o.demo);
+  res.json(demo.length ? { offices: demo.map((o) => ({ name: o.name, users: store.all("users", { officeId: o.id }).filter((u) => u.active).map((u) => ({ username: u.username, name: u.name, role: u.role, admin: !!u.admin })) })) } : null);
+}));
+
+app.post("/api/auth/password", wrap((req, res) => {
+  const { current: cur, next } = req.body ?? {};
+  if (!auth.checkPassword(cur, req.user.passwordHash)) throw bad("Your current password is wrong.");
+  const problem = auth.passwordProblem(next);
+  if (problem) throw bad(problem);
+  if (cur === next) throw bad("Choose a password different from the current one.");
+  store.update("users", req.user.id, { passwordHash: auth.hashPassword(next), mustChangePassword: false, passwordChangedAt: new Date().toISOString() });
+  // Sign out other sessions; keep this one.
+  const keep = new Set(store.all("sessions", { userId: req.user.id }).filter((s) => Date.now() - s.lastSeen < 5000).map((s) => s.id));
+  store.remove("sessions", (s) => s.userId === req.user.id && !keep.has(s.id));
+  store.audit(officeLog(), actor(req), "auth.password_changed", req.user.id, {});
+  res.json({ ok: true });
+}));
+
+// ---------------------------------------------------------------------------
+// Office administration
+
+const userRow = (u) => ({ id: u.id, username: u.username, name: u.name, role: u.role, admin: !!u.admin, active: u.active, mustChangePassword: !!u.mustChangePassword, lastLoginAt: u.lastLoginAt ?? null, locked: !!(u.lockedUntil && Date.now() < u.lockedUntil), createdAt: u.createdAt });
+
+// Names and roles of the office's active users, for choosing case members.
+app.get("/api/office/users", wrap((req, res) => {
+  res.json(store.all("users", { officeId: req.user.officeId }).filter((u) => u.active).map((u) => ({ id: u.id, name: u.name, role: u.role })));
+}));
+
+app.get("/api/admin/users", wrap((req, res) => {
+  requireAdmin(req);
+  res.json(store.all("users", { officeId: req.user.officeId }).map(userRow));
+}));
+
+app.post("/api/admin/users", wrap((req, res) => {
+  requireAdmin(req);
+  const username = String(req.body.username ?? "").trim().toLowerCase();
+  const name = String(req.body.name ?? "").trim().slice(0, 80);
+  const role = String(req.body.role ?? "").trim().slice(0, 80);
+  if (!/^[a-z0-9._-]{3,40}$/.test(username)) throw bad("Username: 3 to 40 letters, numbers, dots, dashes or underscores.");
+  if (!name || !role) throw bad("Name and role are required.");
+  if (store.all("users").some((u) => u.username === username)) throw bad("That username is taken.");
+  const problem = auth.passwordProblem(req.body.password);
+  if (problem) throw bad(`Temporary password: ${problem}`);
+  const u = store.insert("users", { officeId: req.user.officeId, username, name, role, admin: !!req.body.admin, active: true, passwordHash: auth.hashPassword(req.body.password), mustChangePassword: true, createdAt: new Date().toISOString(), createdBy: req.user.name });
+  store.audit(officeLog(), actor(req), "user.created", u.id, { username, name, role, admin: u.admin });
+  res.json(userRow(u));
+}));
+
+app.patch("/api/admin/users/:id", wrap((req, res) => {
+  requireAdmin(req);
+  const u = need("users", req.params.id);
+  const patch = {};
+  for (const k of ["name", "role"]) if (req.body[k] != null) patch[k] = String(req.body[k]).trim().slice(0, 80) || u[k];
+  if (req.body.admin != null) patch.admin = !!req.body.admin;
+  if (req.body.active != null) patch.active = !!req.body.active;
+  if (req.body.unlock) Object.assign(patch, { lockedUntil: null, failedLogins: 0 });
+  if (req.body.password != null) {
+    const problem = auth.passwordProblem(req.body.password);
+    if (problem) throw bad(`Temporary password: ${problem}`);
+    Object.assign(patch, { passwordHash: auth.hashPassword(req.body.password), mustChangePassword: true, lockedUntil: null, failedLogins: 0 });
+  }
+  const admins = store.all("users", { officeId: u.officeId }).filter((x) => x.admin && x.active && x.id !== u.id);
+  if ((patch.admin === false || patch.active === false) && u.admin && !admins.length) throw bad("The office needs at least one active administrator.");
+  if (u.id === req.user.id && patch.active === false) throw bad("You cannot disable your own account.");
+  const before = Object.fromEntries(Object.keys(patch).filter((k) => !["passwordHash", "lockedUntil", "failedLogins"].includes(k)).map((k) => [k, u[k]]));
+  store.update("users", u.id, patch);
+  if (patch.active === false || patch.passwordHash) auth.endAllSessions(u.id);
+  const after = Object.fromEntries(Object.keys(before).map((k) => [k, u[k]]));
+  store.audit(officeLog(), actor(req), "user.updated", u.id, { username: u.username, before, after, ...(patch.passwordHash ? { passwordReset: true } : {}), ...(req.body.unlock ? { unlocked: true } : {}) });
+  res.json(userRow(u));
+}));
+
+app.patch("/api/admin/office", wrap((req, res) => {
+  requireAdmin(req);
+  const o = need("offices", req.user.officeId);
+  const before = JSON.parse(JSON.stringify(o.settings ?? {}));
+  const s = { ...o.settings, retention: { ...o.settings?.retention } };
+  if (req.body.requireDraftApproval != null) s.requireDraftApproval = !!req.body.requireDraftApproval;
+  if (req.body.closedCaseYears != null) {
+    const y = Number(req.body.closedCaseYears);
+    if (!Number.isFinite(y) || y < 1 || y > 100) throw bad("Retention must be between 1 and 100 years.");
+    s.retention.closedCaseYears = y;
+  }
+  if (req.body.name) o.name = String(req.body.name).trim().slice(0, 120);
+  store.update("offices", o.id, { settings: s, name: o.name });
+  store.audit(officeLog(), actor(req), "office.settings_changed", o.id, { before, after: s });
+  res.json(auth.publicUser(req.user).office);
+}));
+
+// ---------------------------------------------------------------------------
+// Case access and legal hold
+
+const ACCESS = ["edit", "view"];
+const canManage = (req, c) => req.user.admin || auth.caseAccess(req.user, c) === "edit";
+
+app.get("/api/cases/:id/members", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  res.json((c.members ?? []).map((m) => ({ ...m, ...(store.get("users", m.userId) ? { name: store.get("users", m.userId).name, role: store.get("users", m.userId).role, active: store.get("users", m.userId).active } : { name: "(removed user)" }) })));
+}));
+
+app.put("/api/cases/:id/members", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  if (!canManage(req, c)) throw Object.assign(new Error("Only people with edit access can change who has access."), { status: 403 });
+  const list = Array.isArray(req.body.members) ? req.body.members : [];
+  const seen = new Set();
+  const members = [];
+  for (const m of list) {
+    const u = store.get("users", m.userId);
+    if (!u || u.officeId !== c.officeId) throw bad("Members must be people in this office.");
+    if (!ACCESS.includes(m.access)) throw bad("Access must be edit or view.");
+    if (seen.has(u.id)) continue;
+    seen.add(u.id);
+    members.push({ userId: u.id, access: m.access });
+  }
+  if (!members.some((m) => m.access === "edit") && !store.all("users", { officeId: c.officeId }).some((u) => u.admin && u.active)) throw bad("Someone must keep edit access.");
+  const names = (ms) => ms.map((m) => `${store.get("users", m.userId)?.name ?? m.userId} (${m.access})`);
+  const before = names(c.members ?? []);
+  store.update("cases", c.id, { members });
+  store.audit(c.id, actor(req), "case.access_changed", c.id, { before, after: names(members) });
+  res.json(members);
+}));
+
+app.put("/api/cases/:id/hold", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  if (!req.user.admin && !auth.SUPERVISOR.test(req.user.role) && !DECIDER.test(req.user.role)) throw Object.assign(new Error("Only an attorney, supervisor or administrator can place or lift a legal hold."), { status: 403 });
+  const on = !!req.body.on;
+  const reason = String(req.body.reason ?? "").trim().slice(0, 1000);
+  if (!reason) throw bad(`Give a reason for ${on ? "placing" : "lifting"} the hold.`);
+  const before = c.legalHold ?? null;
+  const hold = on ? { on: true, reason, by: req.user.name, at: new Date().toISOString() } : null;
+  store.update("cases", c.id, { legalHold: hold });
+  store.audit(c.id, actor(req), on ? "case.hold_placed" : "case.hold_lifted", c.id, { reason, before: before ? { hold: `On (${before.reason})` } : { hold: "Off" }, after: { hold: on ? `On (${reason})` : "Off" } });
+  res.json(c);
+}));
+
+// ---------------------------------------------------------------------------
+// Retention. A closed case past the office's retention period, and not on
+// legal hold, can be disposed of by an administrator: its evidence, work
+// product and notes are deleted. The case record, its audit log and a
+// manifest of what was deleted (names and fingerprints) are kept.
+
+const CLOSED = /^(closed|dismissed|resolved|settled|concluded|archived)/i;
+const addYears = (iso, y) => { const d = new Date(iso); d.setFullYear(d.getFullYear() + y); return d.toISOString(); };
+
+function retentionRow(c, years) {
+  const dueAt = c.closedAt ? addYears(c.closedAt, years) : null;
+  const state = c.disposed ? "disposed" : c.legalHold?.on ? "hold" : !c.closedAt ? "open" : dueAt <= new Date().toISOString() ? "due" : "retained";
+  return { id: c.id, title: c.title, caseNumber: c.caseNumber, status: c.status, closedAt: c.closedAt ?? null, dueAt, state, legalHold: c.legalHold ?? null, disposedAt: c.disposedAt ?? null, disposedBy: c.disposedBy ?? null };
+}
+
+app.get("/api/admin/retention", wrap((req, res) => {
+  requireAdmin(req);
+  const years = store.get("offices", req.user.officeId)?.settings?.retention?.closedCaseYears ?? 7;
+  res.json({ years, cases: store.all("cases").filter((c) => c.officeId === req.user.officeId).map((c) => retentionRow(c, years)) });
+}));
+
+const CASE_CONTENT = ["sources", "passages", "assertions", "events", "issues", "contradictions", "disclosures", "qa", "tables", "documents", "revisions", "incoming"];
+
+app.post("/api/admin/retention/:id/dispose", wrap((req, res) => {
+  requireAdmin(req);
+  const c = need("cases", req.params.id);
+  const years = store.get("offices", req.user.officeId)?.settings?.retention?.closedCaseYears ?? 7;
+  const row = retentionRow(c, years);
+  if (row.state !== "due") throw bad({ disposed: "This case was already disposed of.", hold: "This case is on legal hold.", open: "Only closed cases can be disposed of.", retained: `This case is retained until ${row.dueAt?.slice(0, 10)}.` }[row.state]);
+  if (String(req.body.confirm ?? "").trim() !== (c.caseNumber || c.id)) throw bad(`Type the case number (${c.caseNumber || c.id}) to confirm.`);
+  const manifest = store.all("sources", { caseId: c.id }).map((s) => ({ name: s.name, sha256: s.sha256 ?? s.hash ?? null }));
+  const counts = Object.fromEntries(CASE_CONTENT.map((col) => [col, store.all(col, { caseId: c.id }).length]));
+  const files = new Set(store.all("sources", { caseId: c.id }).map((s) => s.storedAs).filter(Boolean));
+  const stillUsed = new Set(store.all("sources").filter((s) => s.caseId !== c.id).map((s) => s.storedAs));
+  for (const col of CASE_CONTENT) store.remove(col, (r) => r.caseId === c.id);
+  for (const f of files) if (!stillUsed.has(f)) store.removeFile(f);
+  store.update("cases", c.id, { disposed: true, disposedAt: new Date().toISOString(), disposedBy: req.user.name, board: null, expected: [], deadlines: [] });
+  store.audit(c.id, actor(req), "case.disposed", c.id, { retentionYears: years, closedAt: c.closedAt, counts, manifest, reason: String(req.body.reason ?? "").slice(0, 500) });
+  res.json(retentionRow(c, years));
+}));
+
+// ---------------------------------------------------------------------------
+// Item history and restore. Every manual change is recorded in the audit log
+// with the values it replaced; restoring applies those values as a new,
+// recorded change. Nothing is erased.
+
+const HISTORY = {
+  CASE: { col: "cases", kind: "case", fields: ["title", "caseNumber", "jurisdiction", "matterType", "status", "expected", "deadlines", "team"] },
+  EV: { col: "events", kind: "event", fields: ["state", "note", "title", "date", "time", "supports"] },
+  ISS: { col: "issues", kind: "issue", fields: ["label", "description", "authority", "links", "missing", "questions"] },
+  CX: { col: "contradictions", kind: "contradiction", fields: ["disposition", "rationale"] },
+  DQ: { col: "disclosures", kind: "disclosure", fields: ["status", "rationale", "productionId"] },
+  AS: { col: "assertions", kind: "assertion", fields: ["status", "text"] },
+  RT: { col: "tables", kind: "table", fields: ["title", "columns", "rows"] },
+};
+const historyOf = (id) => HISTORY[String(id).split("-")[0]] ?? null;
+// Entries whose "before" can be put back. Creation, AI runs and views cannot.
+const RESTORABLE = /^(case\.updated|event\.updated|issue\.updated|contradiction\.reviewed|disclosure\.decided|assertion\.(accepted|rejected|flagged|edited|unreviewed)|table\.updated|\w+\.restored)$/;
+
+function restoreValues(entry) {
+  const h = historyOf(entry.target);
+  const before = entry.detail?.before;
+  if (!h || !RESTORABLE.test(entry.action) || !before || typeof before !== "object") return null;
+  const vals = Object.fromEntries(h.fields.filter((f) => f in before).map((f) => [f, before[f]]));
+  // Older table entries kept column labels only; those cannot be restored.
+  if (vals.columns && vals.columns.some((c) => typeof c !== "object")) delete vals.columns;
+  return Object.keys(vals).length ? vals : null;
+}
+
+app.get("/api/items/:id/history", wrap((req, res) => {
+  const h = historyOf(req.params.id);
+  if (!h) throw bad("This kind of item has no change history.");
+  const item = need(h.col, req.params.id);
+  let entries = store.all("audit", { target: item.id });
+  if (h.col === "cases") entries = entries.filter((e) => /^(case|board)\./.test(e.action));
+  res.json({
+    kind: h.kind,
+    current: Object.fromEntries(h.fields.map((f) => [f, item[f]])),
+    entries: entries.slice().reverse().map((e) => ({ ...e, restore: restoreValues(e) })),
+  });
+}));
+
+app.post("/api/audit/:entryId/restore", wrap((req, res) => {
+  const entry = need("audit", req.params.entryId);
+  const vals = restoreValues(entry);
+  if (!vals) throw bad("This change cannot be restored.");
+  const h = historyOf(entry.target);
+  const item = need(h.col, entry.target);
+  if (item.archived) throw bad("Restore the archived item first.");
+  const who = actor(req);
+  const note = String(req.body?.note ?? "").trim().slice(0, 1000);
+  const patch = { ...vals };
+  const now = new Date().toISOString();
+  if (h.col === "disclosures") {
+    if (!DECIDER.test(who.role)) throw Object.assign(new Error(`Only an attorney can restore a disclosure decision. Current role: ${who.role}.`), { status: 403 });
+    const decided = patch.status && patch.status !== "pending_review";
+    if (patch.status) Object.assign(patch, { decidedBy: decided ? who.name : null, decidedAt: decided ? now : null });
+  }
+  if (h.col === "contradictions" && patch.disposition) Object.assign(patch, { reviewer: patch.disposition === "open" ? null : who.name, reviewedAt: patch.disposition === "open" ? null : now });
+  const current = Object.fromEntries(Object.keys(vals).map((k) => [k, item[k]]));
+  if (JSON.stringify(current) === JSON.stringify(vals)) throw bad("The item already has these values.");
+  if (h.col === "assertions") item.history.push({ at: now, by: who.name, role: who.role, action: "restored", note: note || `Restored values from before the change of ${entry.at}`, before: item.text !== vals.text ? item.text : undefined });
+  store.update(h.col, item.id, patch);
+  store.audit(item.caseId ?? item.id, who, `${h.kind}.restored`, item.id, { before: current, after: vals, restoredFrom: entry.id, restoredFromAt: entry.at, note });
+  res.json(item);
 }));
 
 // ---------------------------------------------------------------------------
@@ -163,7 +528,7 @@ app.post("/api/cases/:id/sources", upload.array("files"), wrap(async (req, res) 
 app.get("/api/sources/:id/original", wrap((req, res) => {
   const s = need("sources", req.params.id);
   store.audit(s.caseId, actor(req), "source.original_viewed", s.id, { name: s.name });
-  res.download(path.join(store.FILES_DIR, s.storedAs), s.name);
+  res.attachment(s.name).type(path.extname(s.name) || "application/octet-stream").send(store.readFile(s.storedAs));
 }));
 
 app.post("/api/sources/:id/analyze", wrap(async (req, res) => {
@@ -418,7 +783,8 @@ app.post("/api/cases/:id/tables", wrap((req, res) => {
 
 app.patch("/api/tables/:id", wrap((req, res) => {
   const t = need("tables", req.params.id);
-  const before = { title: t.title, columns: t.columns.map((x) => x.label), rows: t.rows };
+  if (t.archived) throw bad("This table is archived. Restore it to change it.");
+  const before = { title: t.title, columns: t.columns, rows: t.rows };
   const patch = {};
   if (req.body.title != null) patch.title = String(req.body.title).trim().slice(0, 120) || t.title;
   if (req.body.addColumn) patch.columns = [...t.columns, ...cleanColumns([req.body.addColumn], t.columns)];
@@ -429,15 +795,25 @@ app.patch("/api/tables/:id", wrap((req, res) => {
   if (req.body.removeColumn) patch.columns = t.columns.filter((col) => col.id !== req.body.removeColumn);
   if (req.body.rows === "all" || Array.isArray(req.body.rows)) patch.rows = req.body.rows === "all" ? "all" : req.body.rows.filter((id) => store.get("sources", id)?.caseId === t.caseId);
   store.update("tables", t.id, patch);
-  store.audit(t.caseId, actor(req), "table.updated", t.id, { before, after: { title: t.title, columns: t.columns.map((x) => x.label), rows: t.rows } });
+  store.audit(t.caseId, actor(req), "table.updated", t.id, { before, after: { title: t.title, columns: t.columns, rows: t.rows } });
   res.json(t);
 }));
 
+// Tables are archived, never deleted: the cells and their review history stay.
 app.delete("/api/tables/:id", wrap((req, res) => {
   const t = need("tables", req.params.id);
-  store.remove("tables", (x) => x.id === t.id);
-  store.audit(t.caseId, actor(req), "table.deleted", t.id, { title: t.title, cells: Object.keys(t.cells).length });
-  res.json({ ok: true });
+  if (t.archived) throw bad("This table is already archived.");
+  store.update("tables", t.id, { archived: true, archivedBy: actor(req).name, archivedAt: new Date().toISOString() });
+  store.audit(t.caseId, actor(req), "table.archived", t.id, { title: t.title, cells: Object.keys(t.cells).length });
+  res.json(t);
+}));
+
+app.post("/api/tables/:id/unarchive", wrap((req, res) => {
+  const t = need("tables", req.params.id);
+  if (!t.archived) throw bad("This table is not archived.");
+  store.update("tables", t.id, { archived: false, archivedBy: null, archivedAt: null });
+  store.audit(t.caseId, actor(req), "table.unarchived", t.id, { title: t.title });
+  res.json(t);
 }));
 
 // Fill only cells that are empty or stale. Reviewed cells are never
@@ -445,6 +821,7 @@ app.delete("/api/tables/:id", wrap((req, res) => {
 // human to re-check instead.
 app.post("/api/tables/:id/fill", wrap(async (req, res) => {
   const t = need("tables", req.params.id);
+  if (t.archived) throw bad("This table is archived. Restore it to change it.");
   const c = need("cases", t.caseId);
   const { sources, passages } = caseData(c.id);
   const todo = [];
@@ -494,6 +871,7 @@ const CELL_ACTIONS = { accept: "accepted", edit: "edited", reject: "rejected", r
 
 app.patch("/api/tables/:id/cell", wrap((req, res) => {
   const t = need("tables", req.params.id);
+  if (t.archived) throw bad("This table is archived. Restore it to change it.");
   const { row, col, action, value, note = "" } = req.body;
   const key = cellKey(row, col);
   const cell = t.cells[key];
@@ -519,6 +897,660 @@ app.patch("/api/tables/:id/cell", wrap((req, res) => {
   store.update("tables", t.id, { cells: t.cells });
   store.audit(t.caseId, who, `table.cell_${review}`, t.id, { row, column: col, before, after: { value: cell.value, review }, note });
   res.json(cell);
+}));
+
+// ---------------------------------------------------------------------------
+// Work product: documents, revisions, cite check, AI suggestions, Word export.
+// A document is the current working copy; every saved state is an immutable
+// revision; every action is an audit event. Restoring writes a new revision.
+
+function caseRecord(caseId) {
+  return {
+    case: store.get("cases", caseId),
+    ...caseData(caseId),
+    assertions: store.all("assertions", { caseId }),
+    events: store.all("events", { caseId }),
+    issues: store.all("issues", { caseId }),
+    contradictions: store.all("contradictions", { caseId }),
+    disclosures: store.all("disclosures", { caseId }),
+  };
+}
+
+const conflict = (msg) => Object.assign(new Error(msg), { status: 409 });
+const forbidden = (msg) => Object.assign(new Error(msg), { status: 403 });
+const DOC_STATUSES = ["draft", "in_review", "final", "archived"];
+
+function assertEditable(d) {
+  if (d.status === "final") throw conflict("This document is final. An attorney must reopen it as a draft before it can change.");
+  if (d.status === "archived") throw conflict("This document is archived. Restore it to a draft before editing.");
+}
+
+function assertBase(d, base) {
+  if (Number(base) !== d.revision) {
+    throw conflict(`This document changed while you were working: revision ${d.revision} was saved by ${d.updatedBy}. Your text is still in the editor. Copy anything you need, then reload to see the latest version.`);
+  }
+}
+
+function addRevision(d, { title = d.title, sections, kind, note = "", who, extra = {} }) {
+  const at = new Date().toISOString();
+  const number = (d.revision ?? 0) + 1;
+  const r = store.insert("revisions", { caseId: d.caseId, documentId: d.id, number, title, sections: structuredClone(sections), kind, note, label: "", by: who.name, byId: who.id, role: who.role, at, ...extra }, { persist: false });
+  Object.assign(d, { title, sections: structuredClone(sections), revision: number, updatedBy: who.name, updatedAt: at });
+  return r;
+}
+
+const revisionSummary = ({ sections, ...r }) => ({ ...r, sectionCount: sections.length });
+const words = (sections) => sections.reduce((n, s) => n + (s.body.replace(/\[\[[^\]]+\]\]/g, "").match(/\S+/g)?.length ?? 0), 0);
+const docSummary = ({ sections, suggestions = [], ...d }) => ({ ...d, sectionCount: sections.length, words: words(sections), pendingSuggestions: suggestions.filter((s) => s.status === "pending").length });
+
+function changedSections(before, after) {
+  const prev = new Map(before.map((s) => [s.id, s]));
+  const next = new Map(after.map((s) => [s.id, s]));
+  return {
+    edited: after.filter((s) => prev.has(s.id) && (prev.get(s.id).body !== s.body || prev.get(s.id).heading !== s.heading)).map((s) => s.heading),
+    added: after.filter((s) => !prev.has(s.id)).map((s) => s.heading),
+    removed: before.filter((s) => !next.has(s.id)).map((s) => s.heading),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Office library: templates and precedents shared across the office.
+// Templates are structure (sections, guidance, office-approved fixed wording)
+// and must be approved by an attorney before anyone drafts from them.
+// Precedents are examples of past work: they shape structure and style only;
+// nothing in a precedent is ever cited as a fact of this case.
+
+const MODES = ["prosecution", "professional"];
+const libMode = (m) => (MODES.includes(m) ? m : null);
+
+function cleanTemplateBody(body, prev) {
+  const title = String(body.title ?? prev?.title ?? "").trim().slice(0, drafts.LIMITS.title);
+  if (!title) throw bad("A template needs a title.");
+  const raw = Array.isArray(body.sections) ? body.sections : prev?.sections;
+  if (!raw?.length) throw bad("A template needs at least one section.");
+  if (raw.length > drafts.LIMITS.sections) throw bad(`A template can have at most ${drafts.LIMITS.sections} sections.`);
+  const sections = raw.map(drafts.normalizeSection).filter((s) => s.heading.trim());
+  if (!sections.length) throw bad("Every section needs a heading.");
+  for (const s of sections) if (s.fill === "fixed" && !s.text.trim()) throw bad(`"${s.heading}" is set to fixed wording but has no text.`);
+  return {
+    title,
+    category: drafts.CATEGORIES.includes(body.category) ? body.category : prev?.category ?? "Other",
+    mode: body.mode !== undefined ? libMode(body.mode) : prev?.mode ?? null,
+    description: String(body.description ?? prev?.description ?? "").slice(0, 1000),
+    sections,
+  };
+}
+
+const visibleTo = (mode) => (x) => !x.mode || !mode || x.mode === mode;
+
+app.get("/api/office/templates", wrap((req, res) => {
+  const list = mine("office_templates").filter((t) => t.status !== "archived" || req.query.all).filter(visibleTo(req.query.mode));
+  res.json({ templates: list.sort((a, b) => a.title.localeCompare(b.title)), builders: drafts.BUILDERS, categories: drafts.CATEGORIES });
+}));
+
+app.post("/api/office/templates", wrap((req, res) => {
+  const who = actor(req);
+  const at = new Date().toISOString();
+  const t = store.insert("office_templates", { ...cleanTemplateBody(req.body), status: "draft", version: 1, createdBy: who.name, createdAt: at, updatedBy: who.name, updatedAt: at, approvedBy: null, approvedAt: null, fromPrecedent: req.body.fromPrecedent ?? null, officeId: req.user.officeId }, { persist: false });
+  store.audit(officeLog(), who, "template.created", t.id, { title: t.title }, { persist: false });
+  store.save();
+  res.json(t);
+}));
+
+app.put("/api/office/templates/:id", wrap((req, res) => {
+  const t = need("office_templates", req.params.id);
+  if (t.status === "archived") throw conflict("This template is archived.");
+  const who = actor(req);
+  // Any change to an approved template sends it back for approval.
+  Object.assign(t, cleanTemplateBody(req.body, t), { status: "draft", version: t.version + 1, updatedBy: who.name, updatedAt: new Date().toISOString(), approvedBy: null, approvedAt: null });
+  store.audit(officeLog(), who, "template.edited", t.id, { title: t.title, version: t.version }, { persist: false });
+  store.save();
+  res.json(t);
+}));
+
+app.post("/api/office/templates/:id/:action(approve|archive|unapprove)", wrap((req, res) => {
+  const t = need("office_templates", req.params.id);
+  const who = actor(req);
+  if (!DECIDER.test(who.role)) throw forbidden(`Only an attorney or supervisor can ${req.params.action} office templates. Current role: ${who.role}.`);
+  const at = new Date().toISOString();
+  if (req.params.action === "approve") Object.assign(t, { status: "approved", approvedBy: who.name, approvedAt: at });
+  if (req.params.action === "unapprove") Object.assign(t, { status: "draft", approvedBy: null, approvedAt: null });
+  if (req.params.action === "archive") Object.assign(t, { status: "archived" });
+  store.audit(officeLog(), who, `template.${req.params.action}d`, t.id, { title: t.title, version: t.version }, { persist: false });
+  store.save();
+  res.json(t);
+}));
+
+// Read an uploaded file and propose sections; nothing is saved.
+app.post("/api/office/import-sections", upload.single("file"), wrap(async (req, res) => {
+  if (!req.file) throw bad("Choose a file.");
+  const text = (await extractText(req.file.buffer, req.file.originalname, req.file.mimetype)).join("\n\n");
+  const sections = drafts.detectSections(text).map((s) => ({ heading: s.heading, guide: s.text.slice(0, 300), fill: "record", builder: "auto", text: s.text }));
+  res.json({ title: req.file.originalname.replace(/\.[a-z0-9]+$/i, ""), sections });
+}));
+
+const precedentSummary = ({ text, ...p }) => ({ ...p, words: text.match(/\S+/g)?.length ?? 0, excerpt: text.slice(0, 400) });
+
+app.get("/api/office/precedents", wrap((req, res) => {
+  res.json(mine("precedents").filter((p) => p.status !== "archived").filter(visibleTo(req.query.mode)).map(precedentSummary).sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt)));
+}));
+
+app.get("/api/office/audit", wrap((req, res) => {
+  // Entries from before offices existed belong to the office that took over that data.
+  const legacy = store.get("offices", req.user.officeId)?.legacyAudit;
+  res.json(store.all("audit").filter((e) => e.caseId === officeLog() || (legacy && e.caseId === "office")).filter((e) => !e.action.startsWith("auth.")).slice(-300).reverse());
+}));
+
+app.get("/api/office/precedents/:id", wrap((req, res) => res.json(need("precedents", req.params.id))));
+
+app.post("/api/office/precedents", upload.array("files", 20), wrap(async (req, res) => {
+  if (!req.files?.length) throw bad("Choose at least one file.");
+  const who = actor(req);
+  const out = [];
+  for (const f of req.files) {
+    const sha = sha256(f.buffer);
+    const dupe = mine("precedents").find((p) => p.sha256 === sha && p.status !== "archived");
+    if (dupe) { out.push({ name: f.originalname, status: "duplicate", duplicateOf: dupe.id }); continue; }
+    let text;
+    try {
+      text = (await extractText(f.buffer, f.originalname, f.mimetype)).join("\n\n").trim();
+    } catch (e) {
+      out.push({ name: f.originalname, status: "failed", error: e.message });
+      continue;
+    }
+    if (!text) { out.push({ name: f.originalname, status: "failed", error: "No text could be read (a scanned PDF needs OCR first)." }); continue; }
+    const p = store.insert("precedents", {
+      name: f.originalname, category: drafts.CATEGORIES.includes(req.body.category) ? req.body.category : "Other", mode: libMode(req.body.mode),
+      description: String(req.body.description ?? "").slice(0, 1000), sha256: sha, size: f.size, text: text.slice(0, 400_000),
+      headings: drafts.detectSections(text).map((s) => s.heading).slice(0, 40), status: "active", uploadedBy: who.name, uploadedAt: new Date().toISOString(), officeId: req.user.officeId,
+    }, { persist: false });
+    store.audit(officeLog(), who, "precedent.added", p.id, { name: p.name, sha256: sha }, { persist: false });
+    out.push({ ...precedentSummary(p), status: "added" });
+  }
+  store.save();
+  res.json(out);
+}));
+
+app.patch("/api/office/precedents/:id", wrap((req, res) => {
+  const p = need("precedents", req.params.id);
+  const patch = {};
+  if (req.body.category && drafts.CATEGORIES.includes(req.body.category)) patch.category = req.body.category;
+  if (req.body.mode !== undefined) patch.mode = libMode(req.body.mode);
+  if (req.body.description !== undefined) patch.description = String(req.body.description).slice(0, 1000);
+  if (req.body.status === "archived") patch.status = "archived";
+  store.update("precedents", p.id, patch, { persist: false });
+  store.audit(officeLog(), actor(req), patch.status ? "precedent.archived" : "precedent.edited", p.id, { name: p.name }, { persist: false });
+  store.save();
+  res.json(precedentSummary(mineGet("precedents", p.id)));
+}));
+
+// ---------------------------------------------------------------------------
+// Drafting
+
+app.get("/api/cases/:id/document-templates", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  const office = mine("office_templates").filter((t) => t.status !== "archived" && visibleTo(c.mode)(t));
+  res.json({
+    builtIn: drafts.templatesFor(c.mode),
+    office: office.map((t) => ({ id: `office:${t.id}`, title: t.title, category: t.category, description: t.description, status: t.status, approvedBy: t.approvedBy, sections: t.sections.map((s) => s.heading), version: t.version })),
+    precedents: mine("precedents").filter((p) => p.status !== "archived" && visibleTo(c.mode)(p)).map(precedentSummary),
+    tables: store.all("tables", { caseId: c.id }).filter((t) => !t.archived).map((t) => ({ id: t.id, title: t.title, columns: t.columns.length })),
+    formats: Object.keys(drafts.FORMATS),
+    tones: drafts.TONES,
+    lengths: drafts.LENGTHS,
+  });
+}));
+
+app.get("/api/cases/:id/documents", wrap((req, res) => {
+  need("cases", req.params.id);
+  res.json(store.all("documents", { caseId: req.params.id }).map(docSummary).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+}));
+
+app.post("/api/cases/:id/refine-instructions", wrap(async (req, res) => {
+  const c = need("cases", req.params.id);
+  res.json(await ai.refineInstructions({ caseRec: c, instructions: String(req.body.instructions ?? "").slice(0, 4000), docType: String(req.body.docType ?? "").slice(0, 200), tone: drafts.TONES[req.body.tone] ?? "", format: String(req.body.format ?? "").slice(0, 40) }));
+}));
+
+// Resolve what the new document is built from.
+function draftSpec(c, body) {
+  const type = String(body.type ?? "blank");
+  if (type.startsWith("office:")) {
+    const t = mineGet("office_templates", type.slice(7));
+    if (!t || t.status === "archived" || (t.mode && t.mode !== c.mode)) throw bad("That office template is not available for this case.");
+    if (t.status !== "approved") throw conflict(`"${t.title}" has not been approved yet. An attorney or supervisor must approve it in the Office library first.`);
+    return { spec: drafts.specFor({ officeTemplate: t }), source: { officeTemplate: t.id, templateVersion: t.version } };
+  }
+  if (type === "custom") {
+    if (body.format === "precedent") {
+      const p = mineGet("precedents", (body.precedentIds ?? [])[0]);
+      if (!p) throw bad("Choose a precedent to follow.");
+      const heads = drafts.detectSections(p.text).map((s) => s.heading).filter((h) => h !== "Introduction" || true).slice(0, 30);
+      return { spec: { title: "Untitled draft", sections: heads.map((h) => drafts.normalizeSection([h, `Follow the structure of ${p.name}.`, "auto"])) }, source: { format: "precedent", structureFrom: p.id } };
+    }
+    if (!drafts.FORMATS[body.format]) throw bad("Choose a format.");
+    return { spec: drafts.specFor({ type: "custom", format: body.format }), source: { format: body.format } };
+  }
+  const tpl = drafts.DOC_TEMPLATES[type];
+  if (!tpl || (tpl.mode && tpl.mode !== c.mode)) throw bad("Unknown document type for this case.");
+  return { spec: drafts.specFor({ type }), source: {} };
+}
+
+app.post("/api/cases/:id/documents", wrap(async (req, res) => {
+  const c = need("cases", req.params.id);
+  const { generate = true } = req.body;
+  const type = String(req.body.type ?? "blank");
+  const { spec, source } = draftSpec(c, req.body);
+  const instructions = String(req.body.instructions ?? "").slice(0, 4000);
+  const tone = drafts.TONES[req.body.tone] ? req.body.tone : "";
+  const length = drafts.LENGTHS[req.body.length] ? req.body.length : "";
+  const jurisdiction = String(req.body.jurisdiction ?? c.jurisdiction ?? "").slice(0, 200);
+  const caseTables = store.all("tables", { caseId: c.id }).filter((t) => !t.archived);
+  const tableIds = (req.body.tableIds ?? []).filter((id) => caseTables.some((t) => t.id === id));
+  const precedents = (req.body.precedentIds ?? []).slice(0, 3).map((id) => mineGet("precedents", id)).filter((p) => p && p.status !== "archived");
+  // Review tables were chosen but the structure has no place for them.
+  if (tableIds.length && !spec.sections.some((s) => s.builder === "tables")) {
+    spec.sections.splice(Math.max(1, spec.sections.length - 1), 0, drafts.normalizeSection(["From the review tables", "Reviewed answers from the selected review tables, by question.", "tables"]));
+  }
+  const title = String(req.body.title || spec.title).trim().slice(0, drafts.LIMITS.title);
+  if (type === "custom" && !instructions.trim() && !req.body.title) throw bad("Describe what you need, or give the document a title.");
+  const who = actor(req);
+  let sections;
+  let mode = "manual";
+  let model = null;
+  if (generate && type !== "blank") {
+    const rec = { ...caseRecord(c.id), tables: tableIds.length ? caseTables.filter((t) => tableIds.includes(t.id)) : caseTables };
+    const opts = { instructions, tables: tableIds };
+    const base = drafts.buildDraft(spec, rec, opts);
+    mode = "heuristic";
+    if (ai.aiStatus().mode === "claude") {
+      const ctx = drafts.draftContext(rec, opts);
+      const reviewed = [
+        ...ctx.reviewed.map((a) => ({ text: a.text, ids: a.support, kind: a.kind })),
+        ...ctx.events.map((e) => ({ text: `${[e.date, e.time].filter(Boolean).join(" ")} ${e.title} (${e.state})`, ids: e.supports.map((s) => s.passageId), kind: "event" })),
+        ...drafts.tableItems(ctx).map((t) => ({ text: `${t.table} / ${t.column} / ${t.source}: ${t.text}`, ids: t.ids, kind: "table" })),
+      ];
+      // Fixed and attorney-only sections are not sent for writing.
+      const writable = spec.sections.map((s, i) => ({ s, i })).filter(({ s }) => s.fill === "record");
+      const skeleton = writable.map(({ s, i }) => ({ heading: s.heading, guide: `${s.guide} Structured starting point:\n${base.sections[i].body}` }));
+      const out = skeleton.length
+        ? await ai.draftDocument({ caseRec: c, sources: rec.sources, passages: rec.passages, title, skeleton, reviewed, instructions, tone: drafts.TONES[tone] ?? "", format: source.format ?? "", length: drafts.LENGTHS[length] ?? "", jurisdiction, precedents: precedents.map((p) => ({ name: p.name, text: p.text })) })
+        : { sections: [], model: null };
+      sections = base.sections.map((sec, i) => {
+        const k = writable.findIndex((w) => w.i === i);
+        return k >= 0 && out.sections[k]?.body ? { ...sec, body: out.sections[k].body } : sec;
+      });
+      mode = "claude";
+      model = out.model;
+    } else {
+      sections = base.sections;
+    }
+  } else {
+    sections = drafts.buildDraft(spec, { ...caseRecord(c.id), tables: [] }).sections.map((s) => (s.locked ? s : { ...s, body: "" }));
+  }
+  const at = new Date().toISOString();
+  const generatedWith = { mode, model, instructions, tone, length, jurisdiction, tables: tableIds, precedents: precedents.map((p) => ({ id: p.id, name: p.name })), ...source };
+  const d = store.insert("documents", { caseId: c.id, type: type.startsWith("office:") ? "office" : type, title, status: "draft", sections: [], revision: 0, createdBy: who.name, createdAt: at, updatedBy: who.name, updatedAt: at, suggestions: [], generatedWith }, { persist: false });
+  const from = [precedents.length && `following ${precedents.map((p) => p.name).join(", ")}`, tableIds.length && `with ${tableIds.length} review table(s)`].filter(Boolean).join(", ");
+  const r = addRevision(d, { title, sections, kind: mode === "manual" ? "created" : "generated", note: mode === "claude" ? `First draft written by Claude (${model}) from reviewed material${from ? `, ${from}` : ""}` : mode === "heuristic" ? `First draft assembled from reviewed material${from ? `, ${from}` : ""}` : "", who, extra: { mode, model } });
+  store.audit(c.id, who, "document.created", d.id, { title, type, mode, model, revision: r.number, ...source, precedents: generatedWith.precedents.map((p) => p.name), tables: tableIds }, { persist: false });
+  store.save();
+  res.json(docSummary(d));
+}));
+
+app.get("/api/documents/:id", wrap((req, res) => {
+  const d = need("documents", req.params.id);
+  const revisions = store.all("revisions", { documentId: d.id }).sort((a, b) => b.number - a.number);
+  res.json({ document: d, revisions: revisions.map(revisionSummary), authorship: drafts.sectionAuthorship(revisions) });
+}));
+
+app.get("/api/revisions/:id", wrap((req, res) => {
+  res.json(need("revisions", req.params.id));
+}));
+
+app.put("/api/documents/:id", wrap((req, res) => {
+  const d = need("documents", req.params.id);
+  assertEditable(d);
+  assertBase(d, req.body.baseRevision);
+  const sections = drafts.cleanSections(req.body.sections, d.sections);
+  const title = String(req.body.title ?? d.title).trim().slice(0, drafts.LIMITS.title) || d.title;
+  if (title === d.title && drafts.sameContent(sections, d.sections)) return res.json({ unchanged: true, document: d });
+  const who = actor(req);
+  const changes = changedSections(d.sections, sections);
+  const note = String(req.body.note ?? "").slice(0, 500);
+  const before = { revision: d.revision, title: d.title };
+  const r = addRevision(d, { title, sections, kind: "saved", note, who });
+  const renamed = before.title !== title ? { renamed: { before: before.title, after: title } } : {};
+  store.audit(d.caseId, who, "document.saved", d.id, { revision: r.number, previous: before.revision, note, ...renamed, ...Object.fromEntries(Object.entries(changes).filter(([, v]) => v.length)) }, { persist: false });
+  store.save();
+  res.json({ document: d, revision: revisionSummary(r) });
+}));
+
+app.post("/api/documents/:id/check", wrap((req, res) => {
+  const d = need("documents", req.params.id);
+  const result = drafts.checkDocument(d, caseRecord(d.caseId));
+  store.update("documents", d.id, { lastCheck: { at: result.at, revision: d.revision, ...result.summary } });
+  res.json(result);
+}));
+
+// AI rewrite of a section, or of a selected passage inside it. A follow-up
+// ("refine") refines a pending suggestion: the new suggestion replaces it.
+async function makeSuggestion(req, d, { sec, instruction, range, parent }) {
+  const c = need("cases", d.caseId);
+  const { sources, passages } = caseData(c.id);
+  const who = actor(req);
+  const original = range ? sec.body.slice(range.start, range.end) : sec.body;
+  const out = await ai.rewriteSection({
+    caseRec: c, sources, passages, heading: sec.heading, body: sec.body, selected: range ? original : null, instruction,
+    history: parent ? [...(parent.history ?? []), parent.instruction] : [], current: parent ? parent.fragment : null,
+  });
+  const v = drafts.validateRewrite(original, out.text, new Set(passages.map((p) => p.id)));
+  if (!v.body.trim()) throw bad("The rewrite came back empty. Try a different instruction.");
+  const proposed = range ? sec.body.slice(0, range.start) + v.body + sec.body.slice(range.end) : v.body;
+  const s = {
+    id: `SG-${crypto.randomBytes(4).toString("hex")}`, sectionId: sec.id, heading: sec.heading, instruction, original: sec.body, proposed,
+    range: range ?? null, fragmentOriginal: original, fragment: v.body, notes: out.notes, warnings: v.warnings, baseRevision: d.revision,
+    history: parent ? [...(parent.history ?? []), parent.instruction] : [], parent: parent?.id ?? null,
+    status: "pending", by: who.name, role: who.role, at: new Date().toISOString(), mode: out.mode, model: out.model,
+  };
+  if (parent) Object.assign(parent, { status: "superseded", supersededBy: s.id });
+  d.suggestions = [...(d.suggestions ?? []), s];
+  store.audit(d.caseId, who, parent ? "document.suggestion_refined" : "document.suggestion_requested", d.id, { suggestion: s.id, section: sec.heading, instruction, selection: !!range, refines: parent?.id, model: out.model, warnings: v.warnings.length }, { persist: false });
+  store.save();
+  return s;
+}
+
+app.post("/api/documents/:id/suggestions", wrap(async (req, res) => {
+  const d = need("documents", req.params.id);
+  assertEditable(d);
+  const sec = d.sections.find((s) => s.id === req.body.sectionId);
+  if (!sec) throw bad("Section not found.");
+  if (sec.locked) throw bad(`"${sec.heading}" is office-approved wording and cannot be rewritten.`);
+  const instruction = String(req.body.instruction || "").trim().slice(0, 2000);
+  if (!instruction) throw bad("Say how the text should be rewritten.");
+  if (!sec.body.trim()) throw bad("This section is empty; write something first.");
+  let range = null;
+  if (req.body.selection) {
+    const { start, end, text } = req.body.selection;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start || end > sec.body.length || sec.body.slice(start, end) !== text) {
+      throw conflict("The selected text no longer matches the saved section. Save your changes, then select the text again.");
+    }
+    if (!text.trim()) throw bad("Select some text to rewrite.");
+    range = { start, end };
+  }
+  res.json(await makeSuggestion(req, d, { sec, instruction, range }));
+}));
+
+app.post("/api/documents/:id/suggestions/:sid/refine", wrap(async (req, res) => {
+  const d = need("documents", req.params.id);
+  assertEditable(d);
+  const parent = (d.suggestions ?? []).find((x) => x.id === req.params.sid);
+  if (!parent) throw Object.assign(new Error("Suggestion not found."), { status: 404 });
+  if (parent.status !== "pending") throw conflict(`This suggestion was already ${parent.status}.`);
+  const sec = d.sections.find((x) => x.id === parent.sectionId);
+  if (!sec || sec.body !== parent.original) throw conflict("The section has changed since this suggestion was made. Reject it and ask for a new one.");
+  const instruction = String(req.body.instruction || "").trim().slice(0, 2000);
+  if (!instruction) throw bad("Say what to change.");
+  res.json(await makeSuggestion(req, d, { sec, instruction, range: parent.range, parent }));
+}));
+
+app.post("/api/documents/:id/suggestions/:sid/:decision", wrap((req, res) => {
+  const d = need("documents", req.params.id);
+  const s = (d.suggestions ?? []).find((x) => x.id === req.params.sid);
+  if (!s) throw Object.assign(new Error("Suggestion not found."), { status: 404 });
+  if (s.status !== "pending") throw conflict(`This suggestion was already ${s.status}.`);
+  const who = actor(req);
+  const at = new Date().toISOString();
+  if (req.params.decision === "reject") {
+    Object.assign(s, { status: "rejected", decidedBy: who.name, decidedAt: at, note: String(req.body.note ?? "").slice(0, 500) });
+    store.audit(d.caseId, who, "document.suggestion_rejected", d.id, { suggestion: s.id, section: s.heading, note: s.note }, { persist: false });
+    store.save();
+    return res.json({ document: d, suggestion: s });
+  }
+  if (req.params.decision !== "accept") throw bad("decision must be accept or reject");
+  assertEditable(d);
+  const sec = d.sections.find((x) => x.id === s.sectionId);
+  if (!sec) throw conflict("That section has been removed since the suggestion was made.");
+  if (sec.body !== s.original) throw conflict("The section has changed since this suggestion was made. Reject it and ask for a new one.");
+  const sections = d.sections.map((x) => (x.id === sec.id ? { ...x, body: s.proposed } : x));
+  const steps = [...(s.history ?? []), s.instruction].join(" → ");
+  const r = addRevision(d, { sections, kind: "ai_accepted", note: `Accepted AI rewrite of ${s.range ? "a passage in " : ""}"${s.heading}": ${steps}`, who, extra: { suggestion: s.id, suggestedBy: s.by, model: s.model } });
+  Object.assign(s, { status: "accepted", decidedBy: who.name, decidedAt: at, revision: r.number });
+  store.audit(d.caseId, who, "document.suggestion_accepted", d.id, { suggestion: s.id, section: s.heading, revision: r.number, model: s.model, requestedBy: s.by }, { persist: false });
+  store.save();
+  res.json({ document: d, suggestion: s, revision: revisionSummary(r) });
+}));
+
+// ---------------------------------------------------------------------------
+// Incoming documents: a document from outside the case team (a defense motion,
+// an opposing brief, a demand letter) checked claim by claim against the
+// record. The result is a worklist for a person, never a finding.
+
+const incomingSummary = ({ text, claims, ...x }) => ({ ...x, words: text.match(/\S+/g)?.length ?? 0, counts: claims.reduce((m, c) => ({ ...m, [c.status]: (m[c.status] || 0) + 1 }), {}), reviewed: claims.filter((c) => c.review).length, total: claims.length });
+const flowText = (t) => t.replace(/\r/g, "").replace(/-\n(?=[a-z])/g, "").replace(/([^\n])\n(?!\n)/g, "$1 ");
+
+async function checkIncoming(c, name, text) {
+  const rec = caseRecord(c.id);
+  const out = await ai.reviewIncoming({ caseRec: c, sources: rec.sources, passages: rec.passages, name, text: flowText(text), sentences: drafts.splitSentences, legalRe: drafts.LEGAL_RE });
+  return { mode: out.mode, model: out.model, claims: out.claims.slice(0, 400).map((cl, i) => ({ id: `CL-${i + 1}`, ...cl, review: null })) };
+}
+
+app.get("/api/cases/:id/incoming", wrap((req, res) => {
+  need("cases", req.params.id);
+  res.json(store.all("incoming", { caseId: req.params.id }).filter((x) => x.status !== "archived").map(incomingSummary).sort((a, b) => b.at.localeCompare(a.at)));
+}));
+
+app.post("/api/cases/:id/incoming", upload.single("file"), wrap(async (req, res) => {
+  const c = need("cases", req.params.id);
+  let name;
+  let text;
+  let buffer;
+  if (req.file) {
+    name = req.file.originalname;
+    buffer = req.file.buffer;
+    text = (await extractText(buffer, name, req.file.mimetype)).join("\n\n");
+  } else {
+    name = String(req.body.name || "Pasted document").slice(0, 200);
+    text = String(req.body.text ?? "");
+    buffer = Buffer.from(text);
+  }
+  if (!text.trim()) throw bad("No text could be read from this document (a scanned PDF needs OCR first).");
+  if (text.length > 400_000) throw bad("This document is too long to check in one go (over 400,000 characters).");
+  const who = actor(req);
+  const kind = ["motion", "brief", "letter", "report", "other"].includes(req.body.kind) ? req.body.kind : "other";
+  const result = await checkIncoming(c, name, text);
+  const x = store.insert("incoming", { caseId: c.id, name, kind, from: String(req.body.from ?? "").slice(0, 200), sha256: sha256(buffer), size: buffer.length, text, status: "active", uploadedBy: who.name, at: new Date().toISOString(), checkedAt: new Date().toISOString(), ...result }, { persist: false });
+  store.audit(c.id, who, "incoming.checked", x.id, { name, mode: result.mode, model: result.model, claims: result.claims.length }, { persist: false });
+  store.save();
+  res.json(x);
+}));
+
+app.get("/api/incoming/:id", wrap((req, res) => res.json(need("incoming", req.params.id))));
+
+app.post("/api/incoming/:id/recheck", wrap(async (req, res) => {
+  const x = need("incoming", req.params.id);
+  const c = need("cases", x.caseId);
+  const reviewed = x.claims.filter((cl) => cl.review);
+  const result = await checkIncoming(c, x.name, x.text);
+  // Keep people's reviews on claims whose text did not change.
+  for (const cl of result.claims) cl.review = reviewed.find((r) => r.text === cl.text)?.review ?? null;
+  Object.assign(x, result, { checkedAt: new Date().toISOString() });
+  store.audit(c.id, actor(req), "incoming.rechecked", x.id, { name: x.name, mode: result.mode, claims: result.claims.length, keptReviews: result.claims.filter((cl) => cl.review).length }, { persist: false });
+  store.save();
+  res.json(x);
+}));
+
+app.patch("/api/incoming/:id/claims/:cid", wrap((req, res) => {
+  const x = need("incoming", req.params.id);
+  const cl = x.claims.find((k) => k.id === req.params.cid);
+  if (!cl) throw Object.assign(new Error("Claim not found."), { status: 404 });
+  const who = actor(req);
+  if (req.body.clear) cl.review = null;
+  else {
+    const status = ai.CLAIM_STATUSES.includes(req.body.status) ? req.body.status : cl.status;
+    const { passages } = caseData(x.caseId);
+    const ids = Array.isArray(req.body.passageIds) ? req.body.passageIds.filter((id) => passages.some((p) => p.id === id)) : cl.review?.passageIds ?? cl.passageIds;
+    cl.review = { status, passageIds: ids, note: String(req.body.note ?? "").slice(0, 2000), by: who.name, role: who.role, at: new Date().toISOString(), was: cl.status };
+  }
+  store.audit(x.caseId, who, "incoming.claim_reviewed", x.id, { claim: cl.id, status: cl.review?.status ?? "cleared", was: cl.status }, { persist: false });
+  store.save();
+  res.json(x);
+}));
+
+app.patch("/api/incoming/:id", wrap((req, res) => {
+  const x = need("incoming", req.params.id);
+  if (req.body.status === "archived") x.status = "archived";
+  store.audit(x.caseId, actor(req), "incoming.archived", x.id, { name: x.name }, { persist: false });
+  store.save();
+  res.json(incomingSummary(x));
+}));
+
+// A response outline: claims the record contradicts or does not contain,
+// quoted, with the record passages. Argument and authority left to the attorney.
+app.post("/api/incoming/:id/response", wrap((req, res) => {
+  const x = need("incoming", req.params.id);
+  const c = need("cases", x.caseId);
+  const who = actor(req);
+  const pro = c.mode === "prosecution";
+  const docName = titleCase(x.name.replace(/\.[a-z0-9]+$/i, ""));
+  const what = { motion: "the motion", brief: "the brief", letter: "the letter", report: "the report" }[x.kind] ?? "the document";
+  const What = what[0].toUpperCase() + what.slice(1);
+  const claims = x.claims.map((cl) => ({ ...cl, status: cl.review?.status ?? cl.status, passageIds: cl.review?.passageIds ?? cl.passageIds }));
+  const said = (t) => `${What} asserts: “${t.replace(/\[\[[^\]]*\]\]/g, "").trim()}”`;
+  const noteFor = (cl) => (cl.review?.note ? ` [ATTORNEY TO COMPLETE: reviewer's note — ${cl.review.note.replace(/[[\]]/g, "")}]` : "");
+  const group = (st) => claims.filter((cl) => cl.kind === "fact" && cl.status === st);
+  const sections = [];
+  const add = (heading, body) => { if (body) sections.push({ id: drafts.sectionId(), heading, body }); };
+
+  add("Introduction", `[ATTORNEY TO COMPLETE: the relief ${what} seeks and ${pro ? "the People's" : "our"} position in response.]`);
+  // Facts from the reviewed record most relevant to what the document argues.
+  const rec = caseRecord(c.id);
+  const facts = drafts.buildSection(drafts.normalizeSection(["Statement of facts", "", "relevant_facts"]), drafts.draftContext(rec, { instructions: x.text.slice(0, 6000) }));
+  add("Statement of Facts", facts);
+  add("Assertions Contrary to the Record", group("contradicted").map((cl) => `${said(cl.text)} The record does not support that assertion. ${drafts.cite(cl.passageIds)}${noteFor(cl)}`).join("\n\n"));
+  add("Assertions the Record Supports Only in Part", group("partly_supported").map((cl) => `${said(cl.text)} The record supports this only in part. ${drafts.cite(cl.passageIds)} [ATTORNEY TO COMPLETE: identify what is and is not supported.]${noteFor(cl)}`).join("\n\n"));
+  add("Assertions Not Addressed by the Record", group("not_in_record").map((cl) => `${said(cl.text)} [OPEN QUESTION: nothing in the record addresses this assertion. Is it disputed, and is there material to obtain?]${noteFor(cl)}`).join("\n\n"));
+  const law = claims.filter((cl) => cl.kind === "law");
+  add("Authority Relied On", law.length ? `${What} relies on the following authority, which must be verified and answered:\n${law.map((cl) => `• “${cl.text.replace(/\[\[[^\]]*\]\]/g, "").trim()}” [AUTHORITY NEEDED: verify, then distinguish or respond]`).join("\n")}` : "");
+  add("Argument", "[ATTORNEY TO COMPLETE: argument.] [AUTHORITY NEEDED: authority supporting the response]");
+  add("Conclusion", `[ATTORNEY TO COMPLETE: conclusion and relief requested.]`);
+  add("Signature", `Dated: [ATTORNEY TO COMPLETE: date]\n\nRespectfully submitted,\n\n[ATTORNEY TO COMPLETE: name, title and bar number${pro ? " of the assigned prosecutor" : ""}]`);
+
+  const at = new Date().toISOString();
+  const title = `${pro ? "People's " : ""}Response to ${docName}`.slice(0, drafts.LIMITS.title);
+  const reviewed = x.claims.filter((cl) => cl.review).length;
+  const d = store.insert("documents", { caseId: c.id, type: "response", title, status: "draft", sections: [], revision: 0, createdBy: who.name, createdAt: at, updatedBy: who.name, updatedAt: at, suggestions: [], generatedWith: { mode: "heuristic", model: null, incoming: x.id } }, { persist: false });
+  addRevision(d, { title, sections, kind: "generated", note: `Response outline from the record check of ${x.name} (${reviewed} of ${x.claims.length} claims reviewed by a person)`, who, extra: { mode: "heuristic", incoming: x.id } });
+  store.audit(c.id, who, "document.created", d.id, { title, type: "response", incoming: x.id, revision: 1 }, { persist: false });
+  store.save();
+  res.json(docSummary(d));
+}));
+
+const SMALL_WORDS = new Set(["a", "an", "and", "as", "at", "but", "by", "for", "in", "of", "on", "or", "the", "to", "v.", "vs."]);
+function titleCase(s) {
+  return s.split(/\s+/).map((w, i) => (i && SMALL_WORDS.has(w.toLowerCase()) ? w.toLowerCase() : /[A-Z]/.test(w.slice(1)) ? w : w[0].toUpperCase() + w.slice(1))).join(" ");
+}
+
+app.post("/api/documents/:id/restore", wrap((req, res) => {
+  const d = need("documents", req.params.id);
+  assertEditable(d);
+  assertBase(d, req.body.baseRevision);
+  const from = need("revisions", req.body.revisionId);
+  if (from.documentId !== d.id) throw bad("That revision belongs to another document.");
+  if (from.title === d.title && drafts.sameContent(from.sections, d.sections)) throw bad(`The current text already matches revision ${from.number}.`);
+  const who = actor(req);
+  const note = String(req.body.note ?? "").slice(0, 500);
+  const r = addRevision(d, { title: from.title, sections: from.sections, kind: "restored", note: `Restored revision ${from.number}${note ? `: ${note}` : ""}`, who, extra: { restoredFrom: from.number } });
+  store.audit(d.caseId, who, "document.restored", d.id, { from: from.number, revision: r.number, note }, { persist: false });
+  store.save();
+  res.json({ document: d, revision: revisionSummary(r) });
+}));
+
+app.patch("/api/documents/:id/status", wrap((req, res) => {
+  const d = need("documents", req.params.id);
+  const { status } = req.body;
+  const note = String(req.body.note ?? "").trim().slice(0, 500);
+  if (!DOC_STATUSES.includes(status)) throw bad(`status must be one of ${DOC_STATUSES.join(", ")}`);
+  if (status === d.status) return res.json(d);
+  const who = actor(req);
+  if (status === "final" && !DECIDER.test(who.role)) throw forbidden(`Only an attorney can mark a document final. Current role: ${who.role}.`);
+  if (status === "final") {
+    // A final document must not carry unfinished placeholders or citations
+    // that fail against the record. Warnings are left to the attorney.
+    const { summary } = drafts.checkDocument(d, caseRecord(d.caseId));
+    if (summary.placeholders || summary.bad) {
+      throw conflict(`This document can't be final yet: ${[summary.placeholders && `${summary.placeholders} placeholder(s) such as [ATTORNEY TO COMPLETE] still need completing`, summary.bad && `${summary.bad} citation problem(s) need fixing`].filter(Boolean).join(" and ")}. See the cite check.`);
+    }
+    // Office rule: a second attorney or supervisor approves the exact revision.
+    if (store.get("offices", req.user.officeId)?.settings?.requireDraftApproval && !(d.approval && d.approval.revision === d.revision)) {
+      throw conflict(d.approval ? `Revision ${d.revision} has changed since ${d.approval.by} approved revision ${d.approval.revision}. Send it for review again.` : "Your office requires approval before a document is final. Send it for review; a supervisor or another attorney approves it.");
+    }
+  }
+  if (d.status === "final" && status !== "archived") {
+    if (!DECIDER.test(who.role)) throw forbidden(`Only an attorney can reopen a final document. Current role: ${who.role}.`);
+    if (!note) throw bad("Give a reason for reopening a final document.");
+  }
+  const before = d.status;
+  const patch = { status, ...(status === "final" ? { finalizedBy: who.name, finalizedAt: new Date().toISOString(), finalRevision: d.revision } : {}) };
+  if (status === "in_review") Object.assign(patch, { reviewRequest: { by: who.name, byId: who.id, at: new Date().toISOString(), revision: d.revision, note }, changesRequested: null });
+  if (status === "draft") Object.assign(patch, { reviewRequest: null, approval: null });
+  store.update("documents", d.id, patch);
+  store.audit(d.caseId, who, "document.status", d.id, { before, after: status, revision: d.revision, note });
+  res.json(d);
+}));
+
+// Review of a draft sent for review. The reviewer must be an attorney or
+// supervisor who neither sent it for review nor wrote its current revision.
+app.post("/api/documents/:id/review", wrap((req, res) => {
+  const d = need("documents", req.params.id);
+  const who = actor(req);
+  const { decision } = req.body ?? {};
+  const note = String(req.body?.note ?? "").trim().slice(0, 2000);
+  if (!["approve", "changes"].includes(decision)) throw bad("decision must be approve or changes");
+  if (d.status !== "in_review") throw conflict("Only a document sent for review can be reviewed.");
+  if (!DECIDER.test(who.role) && !auth.SUPERVISOR.test(who.role)) throw forbidden(`Only an attorney or supervisor can review a draft. Current role: ${who.role}.`);
+  const author = store.all("revisions", { documentId: d.id }).find((r) => r.number === d.revision);
+  if (d.reviewRequest?.byId === who.id || author?.byId === who.id || (!author?.byId && author?.by === who.name)) throw forbidden("A draft is reviewed by someone other than the person who sent it or wrote this revision.");
+  if (decision === "changes" && !note) throw bad("Say what needs changing.");
+  const at = new Date().toISOString();
+  const patch = decision === "approve"
+    ? { approval: { by: who.name, byId: who.id, role: who.role, at, revision: d.revision, note } }
+    : { status: "draft", approval: null, reviewRequest: null, changesRequested: { by: who.name, role: who.role, at, revision: d.revision, note } };
+  store.update("documents", d.id, patch);
+  store.audit(d.caseId, who, decision === "approve" ? "document.approved" : "document.changes_requested", d.id, { revision: d.revision, note });
+  res.json(d);
+}));
+
+app.patch("/api/revisions/:id", wrap((req, res) => {
+  const r = need("revisions", req.params.id);
+  const label = String(req.body.label ?? "").trim().slice(0, 80);
+  const before = r.label;
+  store.update("revisions", r.id, { label });
+  store.audit(r.caseId, actor(req), "revision.labeled", r.documentId, { revision: r.number, before, after: label });
+  res.json(revisionSummary(r));
+}));
+
+app.get("/api/documents/:id/export.docx", wrap(async (req, res) => {
+  const d = need("documents", req.params.id);
+  const n = req.query.revision ? Number(req.query.revision) : d.revision;
+  const revision = store.all("revisions", { documentId: d.id }).find((r) => r.number === n);
+  if (!revision) throw Object.assign(new Error(`Revision ${n} not found.`), { status: 404 });
+  const rec = caseRecord(d.caseId);
+  const check = drafts.checkDocument({ sections: revision.sections }, rec);
+  const who = actor(req);
+  const officeTpl = d.generatedWith?.officeTemplate ? mineGet("office_templates", d.generatedWith.officeTemplate) : null;
+  const buf = await renderDocx({ doc: d, revision, rec, check, exportedBy: who, layout: layoutFor(d, officeTpl) });
+  store.audit(d.caseId, who, "export.docx", d.id, { revision: n, status: d.status, ...check.summary });
+  const safe = `${rec.case.caseNumber || rec.case.id}-${revision.title}`.replace(/[^\w.-]+/g, "-").replace(/-+/g, "-").slice(0, 100);
+  res.type("application/vnd.openxmlformats-officedocument.wordprocessingml.document").attachment(`${safe}-rev${n}.docx`).send(buf);
+}));
+
+app.get("/api/cases/:id/passages/search", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  const { sources, passages } = caseData(c.id);
+  const sById = Object.fromEntries(sources.map((s) => [s.id, s]));
+  const q = String(req.query.q ?? "").trim();
+  const hits = q ? search(passages, q, 15).map((h) => h.passage) : [];
+  res.json(hits.map((p) => ({ id: p.id, source: sById[p.sourceId]?.name ?? p.sourceId, page: p.page, para: p.para, speaker: p.speaker ?? null, text: p.text.length > 400 ? `${p.text.slice(0, 397)}…` : p.text })));
 }));
 
 // ---------------------------------------------------------------------------
@@ -557,6 +1589,8 @@ app.get("/api/cases/:id/export/:kind.csv", wrap((req, res) => {
 }));
 
 app.post("/api/admin/reseed", wrap(async (req, res) => {
+  requireAdmin(req);
+  if (!store.get("offices", req.user.officeId)?.demo) throw Object.assign(new Error("Resetting data is only available in the demo office."), { status: 403 });
   await seed();
   res.json({ ok: true });
 }));

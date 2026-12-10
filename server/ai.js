@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
-import { search } from "./search.js";
+import { search, tokenize } from "./search.js";
 
 export const MODEL = process.env.NYAYA_MODEL || "claude-opus-5-5";
 
@@ -493,4 +493,259 @@ export async function adversarialReview({ caseRec, sources, passages, theory }) 
     return { mode: "claude", model, items: data.items.map((i) => ({ ...i, passage_ids: validIds(i.passage_ids, allowed) })) };
   }
   return { mode: "offline", model: null, items: OFFLINE_REVIEW.map(([category, text]) => ({ category, text, passage_ids: [] })) };
+}
+
+
+// ---------------------------------------------------------------------------
+// 6. Work product drafting (reuses the guardrails, record rendering and
+// citation validation above). Drafts are written from REVIEWED material only;
+// legal authority is never supplied from memory, only marked as needed.
+
+const DRAFT_RULES = `Drafting rules (in addition to the non-negotiable rules):
+- Write in a neutral, professional register suitable for a legal work product. Short sentences. One claim per sentence.
+- Use the reviewed propositions supplied in <reviewed> as the factual basis. You may use other case passages only to give context, and must cite them.
+- Every factual sentence carries the passage IDs that support it. Attribute contested facts to their source ("Witness Park states...").
+- Never supply case law, statutes or legal tests. Where the document needs law, emit a placeholder sentence "AUTHORITY NEEDED: <what is needed>".
+- Never state a conclusion on guilt, liability, credibility, charging, plea, settlement or disclosure. Where the document needs such a decision, emit a placeholder sentence "ATTORNEY TO COMPLETE: <decision needed>".
+- Where sources conflict, present each account with its citation. Do not resolve the conflict.`;
+
+const DRAFT_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["sections"],
+  properties: {
+    sections: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["heading", "paragraphs"],
+        properties: {
+          heading: { type: "string" },
+          paragraphs: {
+            type: "array",
+            items: {
+              type: "array",
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["text", "kind", "passage_ids"],
+                properties: {
+                  text: { type: "string" },
+                  kind: { type: "string", enum: ["fact", "inference", "framing", "authority_needed", "attorney_to_complete", "gap"] },
+                  passage_ids: { type: "array", items: { type: "string" } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
+const PLACEHOLDER_KIND = { authority_needed: "AUTHORITY NEEDED", attorney_to_complete: "ATTORNEY TO COMPLETE", gap: "GAP" };
+
+function composeSentence(s, allowed) {
+  const raw = String(s.text || "").trim().replace(/^\[|\]$/g, "").replace(/^(AUTHORITY NEEDED|ATTORNEY TO COMPLETE|GAP):\s*/i, "");
+  if (!raw) return "";
+  if (PLACEHOLDER_KIND[s.kind]) return `[${PLACEHOLDER_KIND[s.kind]}: ${raw.replace(/[[\]]/g, "")}]`;
+  const ids = validIds(s.passage_ids, allowed);
+  const text = /[.!?]["')]?$/.test(raw) ? raw : `${raw}.`;
+  if (!ids.length) return s.kind === "framing" ? text : `${text} [GAP: no valid citation for this statement]`;
+  return `${text} ${ids.map((id) => `[[${id}]]`).join(" ")}`;
+}
+
+export async function draftDocument({ caseRec, sources, passages, title, skeleton, reviewed, instructions = "", tone = "", format = "", length = "", jurisdiction = "", precedents = [] }) {
+  const status = aiStatus();
+  if (status.mode !== "claude") return { mode: "offline", model: null, sections: null };
+  const query = `${title} ${instructions} ${reviewed.map((r) => r.text).join(" ")}`;
+  const ctx = selectContext(passages, query);
+  const allowed = new Set(passages.map((p) => p.id));
+  const reviewedXml = reviewed.map((r) => `<item kind="${r.kind}" ids="${r.ids.join(" ")}">${r.text}</item>`).join("\n");
+  const outline = skeleton.map((s) => `- ${s.heading}: ${s.guide}`).join("\n");
+  const prec = precedents.length
+    ? `\n\n<precedents>\n${precedents.map((p) => `<precedent name="${p.name}">\n${p.text.slice(0, 15000)}\n</precedent>`).join("\n")}\n</precedents>\nThe precedents are examples of this office's past work. Follow their structure, headings, register and phrasing conventions. Never copy facts, names, dates, amounts or citations from a precedent: every fact must come from this case's record.`
+    : "";
+  const style = [tone && `Tone: ${tone}.`, format && `Format: ${format}.`, length && `Length: ${length}.`, jurisdiction && `Jurisdiction: ${jurisdiction} (for conventions only; do not state its law).`].filter(Boolean).join(" ");
+  const { data, model } = await callClaude({
+    system: `${GUARDRAILS}\n\n${DRAFT_RULES}`,
+    record: renderRecord(caseRec, sources, ctx),
+    task: `Draft the document "${title}" for ${caseRec.title}.\n${style}\n\nSections, in this order:\n${outline}\n\n<reviewed>\n${reviewedXml}\n</reviewed>${prec}\n\n${instructions ? `Instructions from the case team (follow them unless they conflict with the rules):\n${instructions}\n\n` : ""}Return every section in the order given, as paragraphs of sentences.`,
+    schema: DRAFT_SCHEMA,
+    effort: "high",
+  });
+  const sections = skeleton.map((sk, i) => {
+    const got = data.sections.find((s) => s.heading.trim().toLowerCase() === sk.heading.toLowerCase()) ?? data.sections[i];
+    const body = (got?.paragraphs ?? []).map((para) => para.map((s) => composeSentence(s, allowed)).filter(Boolean).join(" ")).filter(Boolean).join("\n\n");
+    return { heading: sk.heading, body };
+  });
+  return { mode: "claude", model, sections };
+}
+
+const REWRITE_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["text", "notes"],
+  properties: {
+    text: { type: "string", description: "The rewritten text, keeping [[passage-id]] tokens and [PLACEHOLDER: ...] markers" },
+    notes: { type: "string", description: "One or two sentences on what changed, for the reviewer" },
+  },
+};
+
+// Rewrites a whole section, or only `selected` (a passage inside `body`).
+// `history` holds earlier instructions when this is a follow-up request, and
+// `current` the latest proposed text being refined.
+export async function rewriteSection({ caseRec, sources, passages, heading, body, selected = null, instruction, history = [], current = null }) {
+  const status = aiStatus();
+  if (status.mode !== "claude") {
+    throw Object.assign(new Error("Rewriting with AI needs Claude. Set ANTHROPIC_API_KEY and restart the server; you can still edit the section by hand."), { status: 400 });
+  }
+  const target = current ?? selected ?? body;
+  const citedIds = new Set([...body.matchAll(/\[\[([A-Za-z0-9][A-Za-z0-9._-]*)\]\]/g)].map((m) => m[1]));
+  const extra = search(passages, `${instruction} ${target.replace(/\[\[[^\]]+\]\]/g, "")}`, 40).map((h) => h.passage.id);
+  const keep = new Set([...citedIds, ...extra]);
+  const ctx = passages.filter((p) => keep.has(p.id));
+  const scope = selected
+    ? `Rewrite ONLY the passage inside <selected>. The rest of the section is context and must not appear in your answer.\n\n<section>\n${body}\n</section>\n\n<selected>\n${target}\n</selected>`
+    : `<section>\n${target}\n</section>`;
+  const earlier = history.length ? `\nEarlier requests on this text, already applied: ${history.map((h) => `"${h}"`).join("; ")}.` : "";
+  const { data, model } = await callClaude({
+    system: `${GUARDRAILS}\n\n${DRAFT_RULES}`,
+    record: renderRecord(caseRec, sources, ctx),
+    task: `Rewrite one section of a legal work product.\n\nSection heading: ${heading}\nInstruction from the case team: ${instruction}${earlier}\n\n${scope}\n\nRules for the rewrite:\n- Citations are tokens like [[SRC-1a2b3c4d.p004]]. Keep each one with the claim it supports. Do not invent tokens.\n- Keep every placeholder such as [AUTHORITY NEEDED: ...] or [ATTORNEY TO COMPLETE: ...] unless the instruction asks to reword it; never fill one in.\n- Do not add facts that are not in the text or in a cited passage. Do not add legal authority.\n- Change wording, tone, order, length or structure only as the instruction asks. Keep paragraphs separated by a blank line.`,
+    schema: REWRITE_SCHEMA,
+    effort: "medium",
+  });
+  return { mode: "claude", model, text: String(data.text ?? ""), notes: String(data.notes ?? "") };
+}
+
+// ---------------------------------------------------------------------------
+// 7. Instruction refinement for "describe what you need" drafts.
+
+const REFINE_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["refined", "questions"],
+  properties: {
+    refined: { type: "string", description: "The instructions rewritten to be specific: document, audience, purpose, scope, facts to emphasise, length, tone" },
+    questions: { type: "array", items: { type: "string" }, description: "Up to 4 short questions whose answers would most improve the draft" },
+  },
+};
+
+const ASPECTS = [
+  ["audience", /\b(court|judge|client|victim|defen[cs]e|opposing|supervisor|partner|jury|agency|insurer|counsel|team)\b/i, "Who will read it (court, client, opposing counsel, supervisor)?"],
+  ["purpose", /\b(to |so that|in order|purpose|seek|ask|request|explain|persuade|inform|summari[sz]e|respond)\b/i, "What should the reader do or understand after reading it?"],
+  ["scope", /\b(witness|incident|event|issue|element|claim|search|stop|identification|termination|damages|timeline|statement)\b/i, "Which events, witnesses or issues should it cover?"],
+  ["length", /\b(page|pages|short|brief|concise|long|detailed|words|paragraph)\b/i, "How long should it be?"],
+];
+
+export async function refineInstructions({ caseRec, instructions, docType = "", tone = "", format = "" }) {
+  const text = String(instructions ?? "").trim();
+  const status = aiStatus();
+  if (status.mode === "claude" && text) {
+    const { data, model } = await callClaude({
+      system: GUARDRAILS,
+      record: `<case title="${caseRec.title}" type="${caseRec.mode}" jurisdiction="${caseRec.jurisdiction}" stage="${caseRec.status}" />`,
+      task: `A member of the case team wants a draft. Document: ${docType || format || "unspecified"}. Tone: ${tone || "unspecified"}.\nTheir instructions:\n${text}\n\nRewrite the instructions so a drafter knows exactly what to produce: the document, audience, purpose, what to cover and emphasise, length and tone. Keep everything they said. Do not add facts about the case or legal conclusions. Then list up to 4 questions whose answers would most improve the draft.`,
+      schema: REFINE_SCHEMA,
+      effort: "low",
+    });
+    return { mode: "claude", model, refined: data.refined, questions: data.questions.slice(0, 4) };
+  }
+  // Offline: structure what was given and ask for what is missing.
+  const missing = ASPECTS.filter(([, re]) => !re.test(text)).map(([, , q]) => q);
+  const lines = [
+    `Document: ${docType || format || "[what kind of document?]"}`,
+    `Case: ${caseRec.title}${caseRec.jurisdiction ? ` (${caseRec.jurisdiction})` : ""}`,
+    tone ? `Tone: ${tone}` : null,
+    `What it should do: ${text || "[describe the purpose]"}`,
+    "Use only reviewed facts from the case record, each cited. Mark where legal authority or an attorney decision is needed.",
+  ].filter(Boolean);
+  return { mode: "offline", model: null, refined: lines.join("\n"), questions: missing };
+}
+
+// ---------------------------------------------------------------------------
+// 8. Incoming document review: check each claim in a document received from
+// outside (a defense motion, an opposing brief, a demand letter) against the
+// case record. Never a verdict on who is right: supported / contradicted /
+// not in the record, with the passages, for a person to review.
+
+export const CLAIM_STATUSES = ["supported", "partly_supported", "contradicted", "not_in_record", "not_checked"];
+
+const INCOMING_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["claims"],
+  properties: {
+    claims: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["text", "kind", "status", "passage_ids", "explanation"],
+        properties: {
+          text: { type: "string", description: "The claim, quoted or closely paraphrased from the document" },
+          kind: { type: "string", enum: ["fact", "law", "argument"] },
+          status: { type: "string", enum: CLAIM_STATUSES },
+          passage_ids: { type: "array", items: { type: "string" } },
+          explanation: { type: "string", description: "One neutral sentence: what the record says about this claim" },
+        },
+      },
+    },
+  },
+};
+
+const ARGUMENT_RE = /\b(should|must|therefore|thus|clearly|plainly|obviously|it follows|warrants?|requires? (?:that|suppression|dismissal)|the court (?:should|must)|respectfully)\b/i;
+const tokens = (s) => new Set(tokenize(s));
+
+function offlineClaimCheck(sentenceText, passages) {
+  const hits = search(passages, sentenceText, 3);
+  const sTok = tokens(sentenceText);
+  const best = hits[0];
+  const overlap = best ? [...sTok].filter((w) => tokens(best.passage.text).has(w)).length / Math.max(1, sTok.size) : 0;
+  const times = [...sentenceText.matchAll(TIME_RE)].map((m) => timeToMinutes(m[1])).filter((x) => x != null);
+  if (best && overlap >= 0.3 && times.length) {
+    const pTimes = [...best.passage.text.matchAll(TIME_RE)].map((m) => timeToMinutes(m[1])).filter((x) => x != null);
+    if (pTimes.length && times.every((t) => pTimes.every((p) => Math.abs(p - t) >= 3))) {
+      return { status: "contradicted", passage_ids: [best.passage.id], explanation: "Possible conflict: the closest passage in the record gives a different time. Check it." };
+    }
+  }
+  if (best && overlap >= 0.5) return { status: "supported", passage_ids: hits.filter((h) => h.score >= best.score * 0.6).slice(0, 2).map((h) => h.passage.id), explanation: "Keyword match: a passage in the record uses the same terms. Read it to confirm it says the same thing." };
+  if (best && overlap >= 0.3) return { status: "partly_supported", passage_ids: [best.passage.id], explanation: "Partial keyword match only. The record may address this differently." };
+  return { status: "not_in_record", passage_ids: [], explanation: "No passage in the record matches this statement's terms." };
+}
+
+export async function reviewIncoming({ caseRec, sources, passages, name, text, sentences: splitter, legalRe }) {
+  const status = aiStatus();
+  if (status.mode === "claude") {
+    const ctx = selectContext(passages, text.slice(0, 20000));
+    const allowed = new Set(ctx.map((p) => p.id));
+    const { data, model } = await callClaude({
+      system: GUARDRAILS,
+      record: renderRecord(caseRec, sources, ctx),
+      task: `A document from outside the case team, "${name}", is below. List its claims in order: every factual claim (kind "fact"), every statement of law or citation of authority (kind "law"), and the main arguments (kind "argument"). For each factual claim, check it against the case record: "supported" if a passage states it, "partly_supported" if a passage states part of it, "contradicted" if a passage states something inconsistent, "not_in_record" if nothing in the record addresses it. Cite the passages. For "law" and "argument" use status "not_checked". Do not judge who is right, and do not assess credibility.\n\n<document>\n${text.slice(0, 60000)}\n</document>`,
+      schema: INCOMING_SCHEMA,
+      effort: "high",
+    });
+    return {
+      mode: "claude",
+      model,
+      claims: data.claims.map((c) => {
+        const ids = validIds(c.passage_ids, allowed);
+        const needsIds = ["supported", "partly_supported", "contradicted"].includes(c.status);
+        return { text: c.text, kind: c.kind, status: needsIds && !ids.length ? "not_in_record" : c.status, passageIds: ids, explanation: c.explanation };
+      }),
+    };
+  }
+  const claims = [];
+  for (const s of splitter(text)) {
+    const words = s.text.split(/\s+/).filter((w) => /[a-z]/i.test(w)).length;
+    if (words < 6) continue;
+    if (legalRe.test(s.text)) { claims.push({ text: s.text, kind: "law", status: "not_checked", passageIds: [], explanation: "Legal authority. Nyaya cannot verify case law or statutes: check it in your research service." }); continue; }
+    if (ARGUMENT_RE.test(s.text)) { claims.push({ text: s.text, kind: "argument", status: "not_checked", passageIds: [], explanation: "Argument rather than a factual claim." }); continue; }
+    const r = offlineClaimCheck(s.text, passages);
+    claims.push({ text: s.text, kind: "fact", status: r.status, passageIds: r.passage_ids, explanation: r.explanation });
+  }
+  return { mode: "offline", model: null, claims };
 }

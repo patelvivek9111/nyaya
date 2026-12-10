@@ -1,25 +1,19 @@
-// API client. The "acting as" identity is attached to every request so the
-// server can attribute audit entries. It is not authentication.
-const ID_KEY = "nyaya.identity";
+// API client. The session cookie is sent automatically (same origin). Every
+// request that changes something carries X-Requested-With, which the server
+// requires as protection against cross-site request forgery.
 
+// The signed-in user, set by App after /api/auth/me.
+let me = null;
+export function setCurrentUser(u) { me = u; }
 export function getIdentity() {
-  try {
-    return JSON.parse(localStorage.getItem(ID_KEY)) || { name: "A. Mendoza", role: "Deputy District Attorney" };
-  } catch {
-    return { name: "A. Mendoza", role: "Deputy District Attorney" };
-  }
-}
-
-export function setIdentity(id) {
-  localStorage.setItem(ID_KEY, JSON.stringify(id));
+  return me ?? { name: "", role: "" };
 }
 
 function headers(extra = {}) {
-  const id = getIdentity();
-  return { "x-nyaya-user": encodeURIComponent(id.name), "x-nyaya-role": encodeURIComponent(id.role), ...extra };
+  return { "X-Requested-With": "nyaya", ...extra };
 }
-
 async function handle(res) {
+  if (res.status === 401 && !res.url.includes("/api/auth/login")) window.dispatchEvent(new Event("nyaya:signed-out"));
   const type = res.headers.get("content-type") || "";
   const body = type.includes("json") ? await res.json() : await res.text();
   if (!res.ok) throw new Error(body?.error || `Request failed (${res.status})`);

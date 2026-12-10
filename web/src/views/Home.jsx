@@ -80,7 +80,7 @@ export default function Home({ cases, reload, status, onNew }) {
         </p>
         <div className="home-actions">
           <button className="btn primary" onClick={onNew}><Plus />New case</button>
-          <button className="btn ghost" disabled={busy} onClick={() => { if (confirm("Restore the two demo cases? This erases all cases, uploads and review history.")) run(async () => { await api.post("/api/admin/reseed"); await reload(); }); }}><RefreshCw />Reset demo data</button>
+          {me.admin && me.office?.demo && <button className="btn ghost" disabled={busy} onClick={() => { if (confirm("Restore the demo cases and accounts? This erases all cases, uploads, review history and accounts in every office, and signs everyone out.")) run(async () => { await api.post("/api/admin/reseed"); window.location.reload(); }); }}><RefreshCw />Reset demo data</button>}
         </div>
       </section>
       <ErrorNote error={error} />

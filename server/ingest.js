@@ -44,6 +44,16 @@ async function extractDocx(buf) {
   return [value];
 }
 
+// Text of a document that is not evidence (office templates, precedents,
+// documents received from the other side). Returns an array of page texts.
+export async function extractText(buffer, name, mime) {
+  const ext = path.extname(name).toLowerCase();
+  if (ext === ".pdf") return extractPdf(buffer);
+  if (ext === ".docx") return extractDocx(buffer);
+  if (TEXT_EXT.has(ext) || mime?.startsWith("text/")) return [buffer.toString("utf8")];
+  throw Object.assign(new Error(`"${name}": only PDF, Word (.docx) and text files can be read.`), { status: 400 });
+}
+
 // Split a page of text into passages. Lines like "[00:14:12] SPEAKER: text"
 // become timecoded, speaker-attributed passages (transcripts).
 const TIMECODE = /^\[(\d{1,2}:\d{2}:\d{2})\]\s*(?:([A-Z][A-Z .'\-]{1,40}):\s*)?(.*)$/;
@@ -174,9 +184,9 @@ export async function ingestFile({ caseId, originalName, buffer, mime, meta = {}
   );
 
   // Keep the original bytes, named by hash, so the source is immutable.
-  const stored = path.join(store.FILES_DIR, `${hash}${ext}`);
-  if (!fs.existsSync(stored)) fs.writeFileSync(stored, buffer);
-  source.storedAs = path.basename(stored);
+  // Encrypted at rest; see store.writeFile.
+  source.storedAs = `${hash}${ext}`;
+  store.writeFile(source.storedAs, buffer);
 
   try {
     if (existing) {
