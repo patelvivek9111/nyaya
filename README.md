@@ -6,7 +6,7 @@ This build follows the R&D strategy report's recommendation: rather than "a bett
 
 ## Run it
 
-Requires Node 20+.
+Requires Node 22.13+ (it uses the SQLite built into Node).
 
 ```powershell
 npm install
@@ -14,11 +14,36 @@ npm run build
 npm start
 ```
 
-Open http://localhost:8787. On first start the server seeds two **fictional** demo cases (*People v. Hale*, a burglary prosecution, and *Ramirez v. Northfield Logistics*, an employment retaliation matter). Use **Reset demo data** on the home page to restore them.
+Open http://localhost:8787. On first start the server seeds two **fictional** demo cases (*People v. Hale*, a burglary prosecution, and *Ramirez v. Northfield Logistics*, an employment retaliation matter). Sign in with one of the demo accounts below. An administrator of a demo office can use **Reset demo data** on the home page to restore everything.
+
+### Demo accounts
+
+Local test accounts for the fictional demo cases only. Password for all: `nyaya-demo-2026`. The sign-in page lists them while demo offices exist.
+
+| Office | Username | Person | Notes |
+|---|---|---|---|
+| Riverbend County District Attorney (demo) | `jwhitfield` | J. Whitfield, Supervising DDA | Office administrator; reviews drafts |
+| | `amendoza` | A. Mendoza, Deputy District Attorney | Can edit *People v. Hale* |
+| | `sliu`, `tbrooks` | DA Investigator, Paralegal | Can edit *People v. Hale* |
+| | `kdavis` | K. Davis, Deputy District Attorney | Same office, not on the case: cannot see it |
+| Okonkwo & Chen LLP (demo) | `rokonkwo` | R. Okonkwo, Partner | Office administrator |
+| | `mchen` | M. Chen, Associate | Can edit *Ramirez* |
+| | `dpatel` | D. Patel, Paralegal | View only on *Ramirez* |
+
+### Security settings
+
+| Variable | What it does |
+|---|---|
+| `NYAYA_DATA_KEY` | 32-byte key (64 hex characters or base64) that encrypts every record and evidence file. Keep it in a secrets manager. Without it, a key file `data/nyaya.key` is created, which protects copies of the database but not a copy of the whole data folder. |
+| `NYAYA_ANCHOR_DIR` | Folder for automatic audit checkpoints (hourly and at start-up). Point it at storage the Nyaya server cannot rewrite: a write-once bucket or another machine's share. Every integrity check compares the log with all of them. |
+
+Data from an earlier version (`data/db.json`) is imported into the encrypted database on first start and given the demo offices; the plaintext file is renamed `db.json.migrated`. Delete it once you have checked the data.
 
 Set `NYAYA_DATA_DIR` to keep data somewhere other than `data/` (useful for tests).
 
 For development with hot reload: `npm run dev` (UI on http://localhost:5173, API on 8787).
+
+Tests: `npm test` (unit tests plus end-to-end API tests, signed in as the demo accounts, on a temporary data folder in offline mode).
 
 ### Enabling Claude
 
@@ -47,6 +72,11 @@ Model: `claude-opus-5-5` (override with `NYAYA_MODEL`). Requests use structured 
 | P1: contradiction review | **Contradictions** — categorised (direct conflict, changed recollection, omission, non-comparable time…), reviewer disposition with rationale |
 | P1: disclosure review queue | **Disclosure review** (prosecution) — anyone can queue material, only attorney roles can record a decision, a rationale is mandatory, production IDs are logged |
 | Report §9.2 #7: adversarial review | **Challenge review** — alternative explanations, facts that don't fit, assumptions, missing evidence, next questions. Never a verdict. |
+| Work product: drafts | **Drafts** (Work product) — memos, statements of facts and disclosure letters built from *reviewed* assertions, events, issues and contradictions. Every factual sentence carries `[[passage-id]]` citations; legal authority is never filled in, only marked `[AUTHORITY NEEDED]`. **Cite check** tests every sentence against the record (uncited, unresolved, rejected or unreviewed basis, open conflicts, unverified legal authority). Every save is an immutable revision with who/role/when; any two revisions can be compared and any one restored (as a new revision). AI rewrites (Claude) are suggestions with a word diff, accepted or rejected by a person. Only attorney roles can mark a document final, and not while placeholders or citation problems remain. Word (.docx) export with a quoted-source appendix. See `docs/work-product-phase1.md`. |
+| Drafting anything | **New draft → Describe what you need**: instructions, format (memo, letter, email, brief, outline, declaration, or a precedent's structure), tone, length, jurisdiction; **Improve instructions** sharpens rough instructions and asks what's missing. Built-in template packs for prosecutors (charging memo, probable cause declaration, opposition to suppression, motion in limine, sentencing and declination memos, victim letter, disclosure letter) and law firms (fact memo, demand letter, client update, deposition outline, mediation brief). Reviewed review-table cells can feed a draft. AI rewrites work on a whole section or a selected passage, with follow-up requests before accepting. |
+| Office library | Office-wide **templates** (sections drafted from the record, left for the attorney, or fixed office wording that is locked in every draft) that an attorney or supervisor must approve, and that go back for approval when edited; templates can be imported from an existing Word/PDF/text form. **Precedents** (past filings and letters) shape a draft's structure and style; facts never come from a precedent. |
+| Incoming documents | A defense motion, opposing brief or demand letter (upload or paste) is checked claim by claim against the record: supported, partly supported, contradicted, not in the record, with passages; legal authority and argument are listed for a person to verify. People review each claim (kept across re-checks), and Nyaya builds a cited **response outline** as a new draft. |
+| Change history and restore | Every element, timeline event, contradiction review, disclosure decision, assertion, review table and the case details has a **History** button: who changed it, when, and the old and new values. "Restore previous values" puts back what a change replaced, as a new recorded change with an optional reason; only attorneys can restore a disclosure decision. Review tables are archived, never deleted. The audit log is hash-chained: **Check integrity** on the Audit log page detects any entry changed, inserted or removed outside Nyaya. |
 
 Click any **¶ citation chip** anywhere to open the source viewer at that passage. From a passage you can create an assertion, link it to an element, attach it to a timeline event, or queue it for disclosure review.
 
@@ -56,16 +86,31 @@ Click any **¶ citation chip** anywhere to open the source viewer at that passag
 - It never assesses guilt or liability, recommends charges, pleas or settlement, or makes disclosure determinations. The system prompt forbids it, and the disclosure endpoint enforces attorney-only decisions on the server.
 - AI output enters the ledger as *unreviewed*; only accepted or edited propositions reach exported work product.
 
-## Not production-ready
+## Security and records
 
-This is a pilot prototype. It has **no authentication** (the "Acting as" picker only attributes audit entries), no tenant isolation, no encryption at rest, and a JSON-file store (`data/db.json`). Audio/video transcription and OCR are not implemented: those files are preserved and flagged, not indexed. Do not load real client or criminal justice information.
+- **Sign-in.** Accounts are created by an office administrator with a temporary password the person must change (at least 12 characters). Passwords are stored as scrypt hashes. Sessions are HttpOnly, SameSite=Strict cookies that end after 12 hours or 2 hours idle. Five wrong passwords lock an account for 15 minutes. Changes need an `X-Requested-With` header, which blocks cross-site request forgery. Every sign-in, failure, lockout and account change is audited.
+- **Offices and cases.** Each office is a separate tenant: its cases, templates, precedents, people and office audit log are invisible to other offices. Within an office, only a case's members (with *edit* or *view only* access) and the office's administrators can open it. Records outside a person's reach are reported as not found.
+- **Roles.** An administrator sets each person's role. Attorney roles record disclosure decisions, mark drafts final and approve templates; nobody can change their own role.
+- **Encryption at rest.** Records live in SQLite (`data/nyaya.db`); each record and each evidence file is encrypted with AES-256-GCM.
+- **Draft approval.** With the office rule on (default), a draft is final only after a supervisor or another attorney, not its author or the person who sent it, approves that exact revision. Any later edit needs approving again.
+- **Retention and legal hold.** Closing a case starts its retention period (7 years by default, set per office). An administrator can dispose of a closed case past retention that is not on legal hold: its evidence and work are deleted; the case record, audit log and a list of deleted files with fingerprints remain. Nothing is deleted automatically.
+- **Tamper-evident audit log**, with downloadable checkpoints and optional automatic anchoring (`NYAYA_ANCHOR_DIR`).
 
+## Still not production-ready
+
+- **Single server.** SQLite with an in-memory working set suits one server and a modest number of cases. Many offices on several servers need a database server (PostgreSQL) and key management service (KMS) for the encryption key.
+- **No single sign-on or two-factor authentication.** Most offices will want sign-in through their identity provider (Azure AD / Entra ID, Okta) with multi-factor authentication. Which provider is the office's decision; the session and access model above stays the same.
+- **Retention periods are a setting, not legal advice.** Agree them with the office's records officer and the rules that apply (for example CJIS and state records schedules).
+- **Not yet assessed** for CJIS Security Policy compliance or by an independent security review.
+- Audio/video transcription and OCR of scanned documents are not implemented: those files are preserved and flagged, not indexed.
+- Demo offices and accounts must be removed before real use.
 ## Layout
 
 ```
 server/
   index.js    Express API + static hosting
-  store.js    JSON-file store and append-only audit
+  store.js    encrypted SQLite store and hash-chained audit log
+  auth.js     sign-in, sessions and access checks
   ingest.js   hashing, dedupe, PDF/DOCX/text extraction, passage splitting
   search.js   BM25 retrieval
   ai.js       Claude (structured output, citation validation) + offline fallbacks

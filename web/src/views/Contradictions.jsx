@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { api } from "../api.js";
+import { HistoryButton } from "../History.jsx";
 import { ScanSearch } from "lucide-react";
 import { Cite, ErrorNote, PageHead, Pill, Quote, Seg, fmtDate, label, useAction, useCase } from "../ui.jsx";
 
@@ -41,6 +42,7 @@ function Card({ x }) {
         <div className="btn-row">
           {DISPOSITIONS.filter((d) => d !== x.disposition).map((d) => <button key={d} className="btn xs" onClick={() => setDisp(d)}>{label(d)}</button>)}
           {x.disposition !== "open" && <button className="btn xs ghost" disabled={busy} onClick={() => save("open", "")}>Reopen</button>}
+          <HistoryButton id={x.id} title="Contradiction history" />
         </div>
       )}
       <ErrorNote error={error} />

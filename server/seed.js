@@ -3,6 +3,7 @@
 import * as store from "./store.js";
 import { ingestFile } from "./ingest.js";
 import { TEMPLATES, cellKey } from "./tables.js";
+import { hashPassword } from "./auth.js";
 
 const SYS = { name: "Demo seed", role: "system" };
 const T = (s) => s.replace(/^\n/, "").replace(/^ {2}/gm, "");
@@ -557,4 +558,58 @@ export async function seed() {
   store.reset();
   await seedHale();
   await seedRamirez();
+  ensureTenancy();
+}
+
+// ---------------------------------------------------------------------------
+// Demo offices and accounts. These are local test accounts for the fictional
+// demo cases only; the shared password is documented in the README. Real
+// offices are set up by an administrator with their own accounts.
+
+export const DEMO_PASSWORD = "nyaya-demo-2026";
+
+const DEMO_OFFICES = [
+  {
+    id: "OFF-demo-da", name: "Riverbend County District Attorney (demo)", mode: "prosecution", legacyAudit: true,
+    users: [
+      ["jwhitfield", "J. Whitfield", "Supervising DDA", true],
+      ["amendoza", "A. Mendoza", "Deputy District Attorney"],
+      ["sliu", "S. Liu", "DA Investigator"],
+      ["tbrooks", "T. Brooks", "Paralegal"],
+      ["kdavis", "K. Davis", "Deputy District Attorney", false, "none"],
+    ],
+  },
+  {
+    id: "OFF-demo-firm", name: "Okonkwo & Chen LLP (demo)", mode: "professional",
+    users: [
+      ["rokonkwo", "R. Okonkwo", "Partner", true],
+      ["mchen", "M. Chen", "Associate"],
+      ["dpatel", "D. Patel", "Paralegal", false, "view"],
+    ],
+  },
+];
+
+// Creates the demo offices and accounts when there are none, and gives every
+// case, template and precedent without an office to the demo office for its
+// kind of work. Returns true when anything was added.
+export function ensureTenancy() {
+  if (store.all("offices").length) return false;
+  const hash = hashPassword(DEMO_PASSWORD);
+  const at = new Date().toISOString();
+  for (const o of DEMO_OFFICES) {
+    store.insert("offices", { id: o.id, name: o.name, demo: true, legacyAudit: !!o.legacyAudit, createdAt: at, settings: { requireDraftApproval: true, retention: { closedCaseYears: 7 } } }, { persist: false });
+    const members = [];
+    for (const [username, name, role, admin = false, access = "edit"] of o.users) {
+      const u = store.insert("users", { id: `USR-${username}`, officeId: o.id, username, name, role, admin, active: true, passwordHash: hash, mustChangePassword: false, createdAt: at, createdBy: "Demo seed" }, { persist: false });
+      if (access !== "none") members.push({ userId: u.id, access });
+    }
+    for (const c of store.all("cases").filter((x) => !x.officeId && x.mode === o.mode)) {
+      Object.assign(c, { officeId: o.id, members: members.map((m) => ({ ...m })) });
+    }
+    for (const col of ["office_templates", "precedents"]) {
+      for (const x of store.all(col).filter((r) => !r.officeId && (!r.mode || r.mode === o.mode || o.mode === "prosecution"))) x.officeId = o.id;
+    }
+  }
+  store.save();
+  return true;
 }

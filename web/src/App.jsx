@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  ChartGantt, ChevronLeft, ChevronRight, Crosshair, Files, GitCompareArrows, Grid3x3, History, House,
+  ChartGantt, ChevronLeft, ChevronRight, Crosshair, FilePen, Files, Inbox, Library, GitCompareArrows, Grid3x3, History, House,
   LayoutDashboard, ListChecks, MessageSquareText, Moon, Plus, ShieldCheck, Sun, Table2, Waypoints,
 } from "lucide-react";
-import { api, getIdentity, setIdentity } from "./api.js";
-import { AiBadge, Avatar, CaseCtx, ErrorNote, Modal, useAction, useTheme } from "./ui.jsx";
+import { api, setCurrentUser } from "./api.js";
+import { AccountMenu, ChangePassword, SignIn } from "./Account.jsx";
+import Admin from "./views/Admin.jsx";
+import { AiBadge, CaseCtx, ErrorNote, useAction, useTheme } from "./ui.jsx";
 import SourceDrawer from "./SourceDrawer.jsx";
 import Home, { NewCase } from "./views/Home.jsx";
 import Overview from "./views/Overview.jsx";
@@ -19,11 +21,14 @@ import Contradictions from "./views/Contradictions.jsx";
 import Disclosures from "./views/Disclosures.jsx";
 import Challenge from "./views/Challenge.jsx";
 import Audit from "./views/Audit.jsx";
+import Drafts from "./views/Drafts.jsx";
+import Incoming from "./views/Incoming.jsx";
+import OfficeLibrary from "./views/OfficeLibrary.jsx";
 
 function useHashRoute() {
   const parse = () => {
     const parts = window.location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
-    return parts[0] === "case" ? { caseId: parts[1], tab: parts[2] || "overview" } : { caseId: null, tab: null };
+    return parts[0] === "case" ? { caseId: parts[1], tab: parts[2] || "overview" } : { caseId: null, tab: null, admin: parts[0] === "admin" };
   };
   const [route, setRoute] = useState(parse);
   useEffect(() => {
@@ -32,44 +37,6 @@ function useHashRoute() {
     return () => window.removeEventListener("hashchange", on);
   }, []);
   return route;
-}
-
-const ROLES = ["Deputy District Attorney", "Supervising DDA", "DA Investigator", "Paralegal", "Evidence Technician", "Partner", "Associate", "Office Administrator"];
-
-function IdentityPicker({ team, onClose }) {
-  const cur = getIdentity();
-  const [name, setName] = useState(cur.name);
-  const [role, setRole] = useState(cur.role);
-  const save = (n, r) => {
-    setIdentity({ name: n, role: r });
-    onClose(true);
-  };
-  return (
-    <Modal title="Acting as" onClose={() => onClose(false)}>
-      <p className="muted small">
-        Prototype identity. It attributes every action in the audit log and gates who can record disclosure decisions. It is not a login and does not restrict access.
-      </p>
-      {team?.length > 0 && (
-        <div className="team-pick">
-          {team.map((t) => (
-            <button key={t.name} className={`team-chip ${t.name === cur.name ? "on" : ""}`} onClick={() => save(t.name, t.role)}>
-              <Avatar name={t.name} />
-              <div><strong>{t.name}</strong><span>{t.role}</span></div>
-            </button>
-          ))}
-        </div>
-      )}
-      <div className="form-row">
-        <label className="field">Name<input value={name} onChange={(e) => setName(e.target.value)} /></label>
-        <label className="field">Role
-          <select value={role} onChange={(e) => setRole(e.target.value)}>
-            {[...new Set([role, ...ROLES])].map((r) => <option key={r}>{r}</option>)}
-          </select>
-        </label>
-      </div>
-      <div className="modal-actions"><button className="btn primary" onClick={() => save(name.trim() || "Unknown", role)}>Use this identity</button></div>
-    </Modal>
-  );
 }
 
 const NAV = [
@@ -87,17 +54,22 @@ const NAV = [
     { id: "contradictions", label: "Contradictions", icon: GitCompareArrows },
     { id: "challenge", label: "Challenge review", icon: Crosshair },
   ] },
+  { group: "Work product", items: [
+    { id: "drafts", label: "Drafts", icon: FilePen },
+    { id: "incoming", label: "Incoming documents", icon: Inbox },
+    { id: "library", label: "Office library", icon: Library },
+  ] },
   { group: "Governance", items: [
     { id: "disclosures", label: "Disclosure review", icon: ShieldCheck, only: "prosecution" },
     { id: "audit", label: "Audit log", icon: History },
   ] },
 ];
 const ALL_TABS = NAV.flatMap((g) => g.items);
-const VIEWS = { overview: Overview, evidence: Evidence, ask: Ask, assertions: Ledger, timeline: Timeline, board: Board, tables: Tables, issues: Issues, contradictions: Contradictions, disclosures: Disclosures, challenge: Challenge, audit: Audit };
+const VIEWS = { overview: Overview, evidence: Evidence, ask: Ask, assertions: Ledger, timeline: Timeline, board: Board, tables: Tables, issues: Issues, contradictions: Contradictions, disclosures: Disclosures, challenge: Challenge, audit: Audit, drafts: Drafts, incoming: Incoming, library: OfficeLibrary };
 const FULL_BLEED = new Set(["board", "timeline", "tables"]);
 const tabLabel = (t, mode) => (typeof t.label === "function" ? t.label(mode) : t.label);
 
-function SideFoot({ identity, onIdentity, status, theme, toggleTheme }) {
+function SideFoot({ me, onSignOut, onPassword, status, theme, toggleTheme }) {
   return (
     <div className="side-foot">
       <div className="side-row">
@@ -107,10 +79,7 @@ function SideFoot({ identity, onIdentity, status, theme, toggleTheme }) {
           {theme === "dark" ? <Sun /> : <Moon />}
         </button>
       </div>
-      <button className="me" onClick={onIdentity} title="Change who you are acting as">
-        <Avatar name={identity.name} />
-        <span className="me-text"><strong>{identity.name}</strong><span>{identity.role}</span></span>
-      </button>
+      <AccountMenu me={me} onSignOut={onSignOut} onPassword={onPassword} />
     </div>
   );
 }
@@ -235,7 +204,7 @@ function CaseShell({ caseId, tab, status, foot }) {
   );
 }
 
-function HomeShell({ cases, reload, status, foot }) {
+function HomeShell({ cases, reload, status, foot, admin }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="shell">
@@ -243,7 +212,7 @@ function HomeShell({ cases, reload, status, foot }) {
         <Wordmark />
         <div className="side-scroll">
           <div className="side-group">
-            <a className="side-item active" href="#/"><House aria-hidden /><span>All cases</span></a>
+            <a className={`side-item ${admin ? "" : "active"}`} href="#/"><House aria-hidden /><span>All cases</span></a>
             <button className="side-item" onClick={() => setOpen(true)}><Plus aria-hidden /><span>New case</span></button>
           </div>
           {[["prosecution", "Prosecution"], ["professional", "Professional"]].map(([m, l]) => {
@@ -266,7 +235,7 @@ function HomeShell({ cases, reload, status, foot }) {
       </aside>
       <div className="main">
         <div className="scroll">
-          <Home cases={cases} reload={reload} status={status} onNew={() => setOpen(true)} />
+          {admin ? <div className="content"><Admin /></div> : <Home cases={cases} reload={reload} status={status} onNew={() => setOpen(true)} />}
         </div>
       </div>
       {open && <NewCase onClose={() => setOpen(false)} reload={reload} />}
@@ -278,39 +247,43 @@ export default function App() {
   const route = useHashRoute();
   const [status, setStatus] = useState(null);
   const [cases, setCases] = useState([]);
-  const [picker, setPicker] = useState(false);
-  const [identity, setId] = useState(getIdentity());
-  const [nonce, setNonce] = useState(0);
+  const [me, setMe] = useState(undefined); // undefined: checking; null: signed out
+  const [pw, setPw] = useState(false);
   const [theme, toggleTheme] = useTheme();
   const { error, run } = useAction();
 
-  const loadCases = useCallback(() => run(async () => setCases(await api.get("/api/cases"))), []); // eslint-disable-line react-hooks/exhaustive-deps
-
+  const signedIn = (u) => { setCurrentUser(u); setMe(u); };
   useEffect(() => {
     api.get("/api/status").then(setStatus).catch(() => setStatus({ ai: { mode: "offline" } }));
-    loadCases();
-  }, [loadCases, route.caseId]);
+    api.get("/api/auth/me").then(signedIn).catch(() => setMe(null));
+    const out = () => { setCurrentUser(null); setMe(null); };
+    window.addEventListener("nyaya:signed-out", out);
+    return () => window.removeEventListener("nyaya:signed-out", out);
+  }, []);
 
-  const current = cases.find((c) => c.id === route.caseId);
-  const foot = <SideFoot identity={identity} onIdentity={() => setPicker(true)} status={status} theme={theme} toggleTheme={toggleTheme} />;
+  const loadCases = useCallback(() => run(async () => setCases(await api.get("/api/cases"))), []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (me) loadCases(); }, [me, loadCases, route.caseId]);
 
+  const signOut = async () => {
+    await api.post("/api/auth/logout").catch(() => {});
+    setCurrentUser(null);
+    setMe(null);
+    setCases([]);
+    window.location.hash = "#/";
+  };
+
+  if (me === undefined) return <div className="loading">Loading…</div>;
+  if (!me) return <SignIn onSignedIn={signedIn} />;
+
+  const foot = <SideFoot me={me} onSignOut={signOut} onPassword={() => setPw(true)} status={status} theme={theme} toggleTheme={toggleTheme} />;
   return (
     <>
       {error && <div style={{ position: "fixed", top: 10, left: "50%", transform: "translateX(-50%)", zIndex: 80 }}><ErrorNote error={error} /></div>}
       {route.caseId
-        ? <CaseShell key={`${route.caseId}-${nonce}`} caseId={route.caseId} tab={route.tab} status={status} foot={foot} />
-        : <HomeShell cases={cases} reload={loadCases} status={status} foot={foot} />}
-      {picker && (
-        <IdentityPicker
-          team={current?.team}
-          onClose={(changed) => {
-            setPicker(false);
-            if (changed) {
-              setId(getIdentity());
-              setNonce((n) => n + 1);
-            }
-          }}
-        />
+        ? <CaseShell key={`${route.caseId}-${me.id}`} caseId={route.caseId} tab={route.tab} status={status} foot={foot} />
+        : <HomeShell cases={cases} reload={loadCases} status={status} foot={foot} admin={route.admin && me.admin} />}
+      {(pw || me.mustChangePassword) && (
+        <ChangePassword forced={me.mustChangePassword} onClose={(changed) => { setPw(false); if (changed) signedIn({ ...me, mustChangePassword: false }); }} />
       )}
     </>
   );

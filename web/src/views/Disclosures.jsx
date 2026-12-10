@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { api, getIdentity } from "../api.js";
+import { HistoryButton } from "../History.jsx";
 import { ShieldCheck } from "lucide-react";
 import { Cite, ErrorNote, Notice, PageHead, Pill, Quote, Seg, fmtDate, label, useAction, useCase } from "../ui.jsx";
 
@@ -54,6 +55,7 @@ function Item({ d }) {
           )}
           {d.status !== "needs_supervisor" && <button className="btn xs" onClick={() => setStatus("needs_supervisor")}>Escalate to supervisor</button>}
           {d.status !== "pending_review" && <button className="btn xs ghost" disabled={busy} onClick={() => save("pending_review", "", "")}>Reopen</button>}
+          <HistoryButton id={d.id} title="Disclosure decision history" />
         </div>
       )}
       <ErrorNote error={error} />
