@@ -98,6 +98,73 @@ function Settings({ onChanged }) {
   );
 }
 
+// Demo offices share a published password, so a real installation removes them.
+function DemoOffices() {
+  const [info, setInfo] = useState(null);
+  const [confirm, setConfirm] = useState("");
+  const [done, setDone] = useState(null);
+  const { busy, error, run } = useAction();
+  useEffect(() => { run(async () => setInfo(await api.get("/api/admin/demo"))); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!info || (!info.offices.length && !done)) return null;
+  const remove = () => run(async () => { setDone(await api.post("/api/admin/demo/remove", { confirm })); setInfo({ ...info, offices: [] }); });
+  return (
+    <div className="panel" style={{ maxWidth: 640, marginTop: 20 }}>
+      <h2 style={{ marginBottom: 8 }}>Demo offices</h2>
+      {done ? <div className="ok-note">Removed {done.offices} demo offices, {done.users} accounts, {done.cases} cases and {done.files} files. Recorded in your office audit log.</div> : (
+        <>
+          <ul className="kv">{info.offices.map((o) => <li key={o.name}><span>{o.name}</span><span className="muted small">{o.users} accounts · {o.cases} cases</span></li>)}</ul>
+          {info.canRemove ? (
+            <>
+              <Notice tone="warn">Their accounts share a password published in the README, so remove them before real casework. This deletes their cases, evidence, drafts, templates and accounts. It cannot be undone; audit entries are kept.</Notice>
+              <label className="field">Type <strong>remove demo</strong> to confirm<input value={confirm} onChange={(e) => setConfirm(e.target.value)} /></label>
+              <button className="btn danger" disabled={busy || confirm.trim().toLowerCase() !== "remove demo"} onClick={remove}>Remove demo offices</button>
+            </>
+          ) : (
+            <p className="small muted">You are in a demo office. To start real use, stop the server and create your office with <code>npm run setup -- --office "Name" --admin username --name "Full name"</code>; its administrator can then remove the demo offices here (or add <code>--remove-demo</code>).</p>
+          )}
+        </>
+      )}
+      <ErrorNote error={error} />
+    </div>
+  );
+}
+
+function Sessions() {
+  const [list, setList] = useState(null);
+  const { busy, error, run } = useAction();
+  const load = useCallback(() => run(async () => setList(await api.get("/api/admin/sessions"))), []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load(); }, [load]);
+  const end = (s) => run(async () => { if (!window.confirm(`Sign ${s.name} out of ${s.device}?`)) return; await api.del(`/api/admin/sessions/${s.id}`); await load(); });
+  const everywhere = (s) => run(async () => { if (!window.confirm(`Sign ${s.name} out on every device?`)) return; await api.post(`/api/admin/users/${s.userId}/signout`); await load(); });
+  return (
+    <>
+      <div className="row" style={{ marginBottom: 12 }}>
+        <p className="muted small grow">Everyone signed in now. Sessions end after 12 hours, or 2 hours without activity. Use this if a device is lost or someone leaves; to stop them signing in again, disable the account under People.</p>
+        <button className="btn sm" disabled={busy} onClick={load}>Refresh</button>
+      </div>
+      <ErrorNote error={error} />
+      <div className="table-card"><table className="table">
+        <thead><tr><th>Person</th><th>Device</th><th>Signed in</th><th>Last active</th><th /></tr></thead>
+        <tbody>
+          {(list ?? []).map((s) => (
+            <tr key={s.id}>
+              <td><strong>{s.name}</strong><div className="small muted">{s.role}</div></td>
+              <td className="small">{s.device}{s.ip && <div className="muted mono tiny">{s.ip}</div>}</td>
+              <td className="small">{fmtDate(s.startedAt)}</td>
+              <td className="small">{fmtDate(s.lastSeen)}</td>
+              <td className="row" style={{ gap: 4, justifyContent: "flex-end" }}>
+                {s.current ? <Pill tone="info">This session</Pill> : <button className="btn xs" disabled={busy} onClick={() => end(s)}>Sign out</button>}
+                {!s.current && <button className="btn xs ghost" disabled={busy} onClick={() => everywhere(s)}>Everywhere</button>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table></div>
+      {list && !list.length && <p className="muted">Nobody is signed in.</p>}
+    </>
+  );
+}
+
 const STATE = { due: ["Due for disposal", "warn"], retained: ["Retained", "ok"], open: ["Open", "info"], hold: ["Legal hold", "bad"], disposed: ["Disposed", "muted"] };
 
 function Retention() {
@@ -179,9 +246,10 @@ export default function Admin() {
   return (
     <>
       <PageHead eyebrow="Office administration" title={me.office?.name} sub="Accounts, office rules, retention of closed cases and audit log checkpoints. Every change here is recorded in the office audit log." />
-      <div className="toolbar"><Seg value={tab} onChange={setTab} options={[["users", "People"], ["settings", "Office rules"], ["retention", "Retention"], ["integrity", "Audit integrity"]]} /></div>
+      <div className="toolbar"><Seg value={tab} onChange={setTab} options={[["users", "People"], ["sessions", "Sessions"], ["settings", "Office rules"], ["retention", "Retention"], ["integrity", "Audit integrity"]]} /></div>
       {tab === "users" && <Users />}
-      {tab === "settings" && <Settings />}
+      {tab === "sessions" && <Sessions />}
+      {tab === "settings" && <><Settings /><DemoOffices /></>}
       {tab === "retention" && <Retention />}
       {tab === "integrity" && <Integrity />}
     </>

@@ -9,6 +9,7 @@
     "build": "vite build",
     "start": "node --disable-warning=ExperimentalWarning server/index.js",
     "seed": "node --disable-warning=ExperimentalWarning server/index.js --reseed-only",
+    "setup": "node --disable-warning=ExperimentalWarning server/setup.js",
     "test": "node --test --test-reporter=spec \"test/*.test.js\""
   },
   "engines": {

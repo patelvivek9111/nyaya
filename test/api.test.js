@@ -371,3 +371,41 @@ test("draft review: changes requested send it back with the reviewer's note", as
   assert.equal(back.data.status, "draft");
   assert.equal(back.data.changesRequested.note, "Add the 911 timing");
 });
+
+test("typed transcript for a recording becomes timecoded, attributed passages", async () => {
+  const c = (await call("GET", "/api/cases")).data.find((x) => x.mode === "prosecution");
+  const fd = new FormData();
+  fd.append("files", new Blob([Buffer.from("fake video bytes")], { type: "video/mp4" }), "BWC-009.mp4");
+  const [v] = await (await fetch(`${BASE}/api/cases/${c.id}/sources`, { method: "POST", headers: await as(BASE, DDA), body: fd })).json();
+  assert.equal(v.status, "unsupported");
+  assert.equal((await call("POST", `/api/sources/${v.id}/read`)).status, 400, "a video is not read as a scan");
+  const noService = await call("POST", `/api/sources/${v.id}/transcribe`);
+  assert.equal(noService.status, 400);
+  assert.match(noService.data.error, /No transcription service/);
+  const t = new FormData();
+  t.append("text", "[00:00:03] OFFICER TRAN: Stop right there.\n[00:00:06] HALE: I found the bag by the dumpster.");
+  t.append("preparedBy", "ABC Reporting");
+  const r = await fetch(`${BASE}/api/sources/${v.id}/transcript`, { method: "POST", headers: await as(BASE, DDA), body: t });
+  const s = await r.json();
+  assert.equal(r.status, 200, JSON.stringify(s));
+  assert.equal(s.textFrom.method, "manual");
+  assert.equal(s.textFrom.preparedBy, "ABC Reporting");
+  const ps = (await call("GET", `/api/cases/${c.id}`)).data.passages.filter((p) => p.sourceId === v.id);
+  assert.deepEqual(ps.map((p) => [p.timecode, p.speaker]), [["00:00:03", "OFFICER TRAN"], ["00:00:06", "HALE"]]);
+  // Once a source has text it is not replaced.
+  const t2 = new FormData();
+  t2.append("text", "x");
+  assert.equal((await fetch(`${BASE}/api/sources/${v.id}/transcript`, { method: "POST", headers: await as(BASE, DDA), body: t2 })).status, 409);
+});
+
+test("administrators see and end sessions in their own office", async () => {
+  await call("GET", "/api/cases", null, PARA); // make sure the paralegal is signed in
+  const list = (await call("GET", "/api/admin/sessions", null, SUP)).data;
+  const para = list.find((s) => s.name === PARA.name);
+  assert.ok(para && para.device && list.some((s) => s.current));
+  assert.ok(!list.some((s) => s.name === FIRM.name), "other office's sessions are not listed");
+  assert.equal((await call("GET", "/api/admin/sessions")).status, 403);
+  assert.equal((await call("DELETE", `/api/admin/sessions/${para.id}`, null, FIRM)).status, 404);
+  assert.equal((await call("DELETE", `/api/admin/sessions/${para.id}`, null, SUP)).status, 200);
+  assert.equal((await call("GET", "/api/cases", null, PARA)).status, 401, "signed out at the next request");
+});

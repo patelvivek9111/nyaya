@@ -66,7 +66,22 @@ before(async () => {
     let raw = "";
     req.on("data", (c) => { raw += c; });
     req.on("end", () => {
+      // Stand-in transcription service (OpenAI-compatible).
+      if (req.url.includes("/audio/transcriptions")) {
+        requests.push({ url: req.url, multipart: raw.slice(0, 2000) });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ language: "en", duration: 12.5, text: "x", segments: [{ start: 0.4, end: 3, text: " 911, what is your emergency?" }, { start: 65.2, end: 70, text: " Someone is in my neighbor's backyard." }] }));
+        return;
+      }
       const body = JSON.parse(raw || "{}");
+      const first = body.messages?.[0]?.content?.[0];
+      if (first && (first.type === "image" || first.type === "document")) {
+        requests.push({ url: req.url, body });
+        const data = { pages: [{ page: 1, text: "PROPERTY RECEIPT\n\nItem 1: silver Dell laptop [handwritten: serial on lid]\n\nReceived by [signature] [illegible]", illegible: 1 }, { page: 2, text: "[no text]", illegible: 0 }], notes: "Handwritten annotations on page 1." };
+        res.writeHead(200, { "content-type": "application/json", "request-id": "req_mock" });
+        res.end(JSON.stringify({ id: "msg_mock", type: "message", role: "assistant", model: body.model, content: [{ type: "text", text: JSON.stringify(data) }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } }));
+        return;
+      }
       requests.push({ url: req.url, body });
       const [record, task] = body.messages[0].content.map((c) => c.text);
       const data = reply(task, record);
@@ -77,7 +92,7 @@ before(async () => {
   await new Promise((r) => mock.listen(0, r));
   mockPort = mock.address().port;
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "nyaya-claude-"));
-  const env = { ...process.env, PORT: String(PORT), NYAYA_DATA_DIR: dataDir, ANTHROPIC_API_KEY: "test-key", ANTHROPIC_BASE_URL: `http://127.0.0.1:${mockPort}` };
+  const env = { ...process.env, PORT: String(PORT), NYAYA_DATA_DIR: dataDir, ANTHROPIC_API_KEY: "test-key", ANTHROPIC_BASE_URL: `http://127.0.0.1:${mockPort}`, NYAYA_TRANSCRIBE_URL: `http://127.0.0.1:${mockPort}/v1/audio/transcriptions`, NYAYA_TRANSCRIBE_KEY: "tx-key" };
   delete env.NYAYA_OFFLINE;
   server = spawn(process.execPath, ["server/index.js"], { env, stdio: ["ignore", "pipe", "pipe"] });
   await new Promise((resolve, reject) => {
@@ -238,4 +253,44 @@ test("incoming document: Claude claims validated against the record", async () =
   assert.equal(b.status, "not_in_record", "a claim citing only invented passages is not treated as supported");
   assert.deepEqual(b.passageIds, []);
   assert.equal(law.kind, "law");
+});
+
+test("scans are read by Claude and recordings transcribed, only when a person asks", async () => {
+  const c = (await call("GET", "/api/cases")).data.find((x) => x.mode === "prosecution");
+  const fd = new FormData();
+  fd.append("files", new Blob([Buffer.from("89504e470d0a1a0a00", "hex")], { type: "image/png" }), "Property receipt.png");
+  fd.append("files", new Blob([Buffer.from("ID3 fake audio")], { type: "audio/mpeg" }), "911 call.mp3");
+  const up = await (await fetch(`${BASE}/api/cases/${c.id}/sources`, { method: "POST", headers: await as(BASE, DDA), body: fd })).json();
+  const [img, audio] = up;
+  assert.equal(img.status, "unsupported");
+  assert.equal(requests.filter((r) => r.body?.messages?.[0]?.content?.[0]?.type === "image").length, 0, "nothing sent on upload");
+  const rec = (await call("GET", `/api/cases/${c.id}`)).data;
+  assert.equal(rec.sources.find((s) => s.id === img.id).conversion, "ocr");
+  assert.equal(rec.sources.find((s) => s.id === audio.id).conversion, "transcribe");
+  assert.equal((await call("GET", "/api/status")).data.transcription.configured, true);
+
+  // Wrong kind of conversion is refused.
+  assert.equal((await call("POST", `/api/sources/${img.id}/transcribe`)).status, 400);
+
+  const read = await call("POST", `/api/sources/${img.id}/read`);
+  assert.equal(read.status, 200, JSON.stringify(read.data));
+  assert.equal(read.data.status, "processed");
+  assert.equal(read.data.textFrom.method, "ocr");
+  assert.equal(read.data.textFrom.illegible, 1);
+  const ocrReq = requests.find((r) => r.body?.messages?.[0]?.content?.[0]?.type === "image");
+  assert.equal(ocrReq.body.messages[0].content[0].source.media_type, "image/png");
+  let passages = (await call("GET", `/api/cases/${c.id}`)).data.passages.filter((p) => p.sourceId === img.id);
+  assert.ok(passages.some((p) => /silver Dell laptop/.test(p.text)));
+  assert.ok(passages.every((p) => p.page === 1), "blank second page has no passages");
+  assert.equal((await call("POST", `/api/sources/${img.id}/read`)).status, 409, "text is never replaced once it exists");
+
+  const tx = await call("POST", `/api/sources/${audio.id}/transcribe`);
+  assert.equal(tx.status, 200, JSON.stringify(tx.data));
+  assert.equal(tx.data.textFrom.method, "transcription");
+  const txReq = requests.find((r) => r.url.includes("/audio/transcriptions"));
+  assert.match(txReq.multipart, /verbose_json/);
+  passages = (await call("GET", `/api/cases/${c.id}`)).data.passages.filter((p) => p.sourceId === audio.id);
+  assert.deepEqual(passages.map((p) => p.timecode), ["00:00:00", "00:01:05"]);
+  const audit = (await call("GET", `/api/cases/${c.id}/audit`)).data;
+  assert.equal(audit.filter((e) => e.action === "source.text_added").length, 2);
 });

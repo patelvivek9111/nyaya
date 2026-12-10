@@ -256,7 +256,8 @@ export function flush() {
 }
 
 export function isEmpty() {
-  return db.cases.length === 0;
+  // A new installation: no cases and no offices (setup creates an office first).
+  return db.cases.length === 0 && db.offices.length === 0;
 }
 
 export function getMeta(k) { return meta[k]; }
