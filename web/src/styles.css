@@ -220,7 +220,7 @@ label.field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; 
 .link.plain:hover { text-decoration: underline; }
 .btn-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 
-.seg { display: inline-flex; background: var(--surface-3); border-radius: 9px; padding: 3px; gap: 2px; }
+.seg { display: inline-flex; flex-wrap: wrap; max-width: 100%; background: var(--surface-3); border-radius: 9px; padding: 3px; gap: 2px; }
 .seg button { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px; border: 0; border-radius: 7px; background: none; color: var(--muted); font: 500 12.5px var(--sans); cursor: pointer; white-space: nowrap; }
 .seg button svg { width: 14px; height: 14px; }
 .seg button:hover { color: var(--ink); }
@@ -291,7 +291,7 @@ label.field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; 
 .table td { padding: 13px 16px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
 .table tr:last-child td { border-bottom: 0; }
 .table tbody tr:hover td { background: color-mix(in srgb, var(--surface-2) 55%, transparent); }
-.table-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; box-shadow: var(--shadow-sm); }
+.table-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; overflow-x: auto; box-shadow: var(--shadow-sm); }
 .file-ic { width: 30px; height: 36px; border-radius: 5px; border: 1px solid var(--line); background: var(--surface-2); display: grid; place-items: center; flex: none; color: var(--muted); }
 .file-ic svg { width: 15px; height: 15px; stroke-width: 1.6; }
 .file-ic.bad { color: var(--bad); background: var(--bad-bg); border-color: transparent; }
@@ -756,7 +756,7 @@ tr.row-on .rt-rowh { background: var(--surface-2); }
 @media (max-width: 1000px) { .rt-panel { position: absolute; right: 0; top: 0; bottom: 0; box-shadow: var(--shadow-lg); z-index: 6; } .rt-bar, .view-head { padding-left: 16px; padding-right: 16px; } }
 
 @media (max-width: 1100px) {
-  .grid-2 { grid-template-columns: 1fr; }
+  .grid-2 { grid-template-columns: minmax(0, 1fr); }
   .matrix { grid-template-columns: 1fr 1fr; }
   .challenge-grid { grid-template-columns: 1fr; }
 }
@@ -926,3 +926,8 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: none; }
 .account-menu a:hover, .account-menu button:hover { background: var(--surface-2); }
 .account-menu svg { width: 15px; height: 15px; }
 .account-office { padding: 6px 10px 4px; }
+/* Narrow windows: wide tables scroll inside their card, never the page. */
+.content { min-width: 0; }
+.form-row { flex-wrap: wrap; }
+.form-row > .field { min-width: 0; flex: 1 1 180px; }
+@media (max-width: 700px) { .content { padding: 20px 14px 60px; } .table th, .table td { padding-inline: 10px; } }

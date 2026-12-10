@@ -409,3 +409,15 @@ test("administrators see and end sessions in their own office", async () => {
   assert.equal((await call("DELETE", `/api/admin/sessions/${para.id}`, null, SUP)).status, 200);
   assert.equal((await call("GET", "/api/cases", null, PARA)).status, 401, "signed out at the next request");
 });
+
+test("a damaged PDF is offered a typed transcript, not reading as a scan", async () => {
+  const c = (await call("GET", "/api/cases")).data.find((x) => x.mode === "prosecution");
+  const fd = new FormData();
+  fd.append("files", new Blob([Buffer.from("%PDF-1.4 this is not really a pdf")], { type: "application/pdf" }), "Broken.pdf");
+  const [b] = await (await fetch(`${BASE}/api/cases/${c.id}/sources`, { method: "POST", headers: await as(BASE, DDA), body: fd })).json();
+  assert.equal(b.status, "failed");
+  assert.match(b.error, /damaged/);
+  const rec = (await call("GET", `/api/cases/${c.id}`)).data.sources.find((s) => s.id === b.id);
+  assert.equal(rec.conversion, "manual");
+  assert.equal((await call("POST", `/api/sources/${b.id}/read`)).status, 400);
+});

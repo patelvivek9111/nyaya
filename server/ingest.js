@@ -16,12 +16,16 @@ const MEDIA_EXT = new Set([...AUDIO_VIDEO, ...IMAGES]);
 
 // How the text of a source with none could be obtained: "ocr" (scanned PDF
 // or photo, read by Claude), "transcribe" (audio/video, by the configured
-// speech service), or null. A typed transcript can always be attached.
+// speech service), "manual" (only a typed transcript, e.g. a damaged PDF),
+// or null. A typed transcript can always be attached.
 export function conversionFor(source) {
   if (source.passageCount > 0 || source.status === "duplicate") return null;
   const ext = path.extname(source.name).toLowerCase();
   if (AUDIO_VIDEO.has(ext)) return "transcribe";
-  if (IMAGES.has(ext) || ext === ".pdf") return "ocr";
+  if (IMAGES.has(ext)) return "ocr";
+  // A PDF that opened but had no text is a scan; one that could not be
+  // opened at all is damaged, and only a typed transcript can help.
+  if (ext === ".pdf") return source.status === "empty" ? "ocr" : "manual";
   return null;
 }
 
@@ -232,7 +236,7 @@ export async function ingestFile({ caseId, originalName, buffer, mime, meta = {}
     }
   } catch (err) {
     source.status = err.unsupported ? "unsupported" : "failed";
-    source.error = err.unsupported ? err.message : `Extraction failed: ${err.message}`;
+    source.error = err.unsupported ? err.message : `Extraction failed: ${err.message}.${ext === ".pdf" ? " The file may be damaged: ask for a new copy, or add a typed transcript." : ""}`;
   }
 
   store.audit(caseId, actor, "source.ingested", source.id, {
