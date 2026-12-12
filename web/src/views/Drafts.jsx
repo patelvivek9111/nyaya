@@ -1,6 +1,6 @@
 import React, { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowDown, ArrowLeft, ArrowUp, Check, FileDown, FilePlus2, GitCompareArrows, History, Lock, Pilcrow, Plus,
+  ArrowDown, ArrowLeft, ArrowUp, Check, Eye, FileDown, FilePlus2, GitCompareArrows, History, Lock, Pilcrow, Plus,
   RotateCcw, Save, Search, Send, ShieldCheck, Sparkles, Tag, Trash2, WandSparkles, X,
 } from "lucide-react";
 import { api, getIdentity } from "../api.js";
@@ -105,7 +105,7 @@ function NewDraft({ onClose }) {
   const [refined, setRefined] = useState(null);
   const { busy, error, run } = useAction();
   const refine = useAction();
-  const claude = ctx.status?.ai?.mode === "claude";
+  const claude = !!ctx.status?.aiFor?.drafting;
   useEffect(() => { run(async () => { const o = await api.get(`/api/cases/${ctx.c.id}/document-templates`); setOpts(o); setType(o.office.find((t) => t.status === "approved")?.id ?? o.builtIn[0]?.id); }); }, [ctx.c.id]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!opts) return <Modal title="New draft" onClose={onClose} wide>{error ? <ErrorNote error={error} /> : <p className="muted">Loading…</p>}</Modal>;
 
@@ -294,6 +294,7 @@ function Editor({ id }) {
     return () => window.removeEventListener("beforeunload", on);
   }, [dirty]);
 
+  const [preview, setPreview] = useState(null);
   if (!data || !draft) return error ? <><BackLink dirty={false} /><ErrorNote error={error} /></> : <div className="loading">Loading draft…</div>;
 
   const setSection = (sid, patch) => setDraft((d) => ({ ...d, sections: d.sections.map((s) => (s.id === sid ? { ...s, ...patch } : s)) }));
@@ -376,7 +377,8 @@ function Editor({ id }) {
         </div>
         <div className="page-actions">
           {editable && <button className="btn primary" disabled={!dirty || busy} onClick={save}><Save />{busy ? "Saving…" : "Save revision"}</button>}
-          <button className="btn" disabled={dirty} title={dirty ? "Save first: export uses a saved revision" : ""} onClick={() => exportDocx()}><FileDown />Export .docx</button>
+          <button className="btn" disabled={dirty} title={dirty ? "Save first: the preview shows a saved revision" : "See the Word file exactly as it will download"} onClick={() => setPreview(doc.revision)}><Eye />Preview</button>
+            <button className="btn" disabled={dirty} title={dirty ? "Save first: export uses a saved revision" : ""} onClick={() => exportDocx()}><FileDown />Export .docx</button>
           <StatusMenu doc={doc} attorney={attorney} dirty={dirty} onSet={setStatus} onReopen={() => setModal({ kind: "reopen" })} needsApproval={!!getIdentity().office?.settings?.requireDraftApproval && !(doc.approval && doc.approval.revision === doc.revision)} />
         </div>
       </div>
@@ -451,7 +453,8 @@ function Editor({ id }) {
         <aside className="wp-side">
           <Seg value={panel} onChange={setPanel} options={[["check", "Cite check", undefined, ShieldCheck], ["history", "History", data.revisions.length, History]]} />
           {panel === "check" && <CheckPanel check={check} dirty={dirty} onRun={() => run(runCheck)} />}
-          {panel === "history" && <HistoryPanel data={data} editable={editable} dirty={dirty} onCompare={(a, b) => setModal({ kind: "compare", a, b })} onRestore={(r) => setModal({ kind: "restore", r })} onExport={exportDocx} onReload={load} />}
+          {panel === "history" && <HistoryPanel data={data} editable={editable} dirty={dirty} onCompare={(a, b) => setModal({ kind: "compare", a, b })} onRestore={(r) => setModal({ kind: "restore", r })} onExport={exportDocx} onPreview={setPreview} onReload={load} />}
+      {preview && <DocxPreview url={`/api/documents/${id}/export.docx?revision=${preview}&preview=1`} title={`${doc.title} · revision ${preview}`} onDownload={() => exportDocx(preview)} onClose={() => setPreview(null)} />}
         </aside>
       </div>
 
@@ -579,7 +582,40 @@ function CheckPanel({ check, dirty, onRun }) {
   );
 }
 
-function HistoryPanel({ data, editable, dirty, onCompare, onRestore, onExport, onReload }) {
+// Renders the Word file itself (not a separate HTML view), so the preview
+// shows exactly what will be downloaded: caption, footnotes, header, pages.
+function DocxPreview({ url, title, onDownload, onClose }) {
+  const box = useRef(null);
+  const [state, setState] = useState({ loading: true, error: null });
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      try {
+        const [{ renderAsync }, blob] = await Promise.all([import("docx-preview"), api.blob(url)]);
+        if (!live || !box.current) return;
+        box.current.innerHTML = "";
+        await renderAsync(blob, box.current, undefined, { className: "docx", inWrapper: true, renderHeaders: true, renderFooters: true, renderFootnotes: true, renderEndnotes: true, breakPages: true, ignoreLastRenderedPageBreak: true, useBase64URL: true });
+        if (live) setState({ loading: false, error: null });
+      } catch (e) {
+        if (live) setState({ loading: false, error: e });
+      }
+    })();
+    return () => { live = false; };
+  }, [url]);
+  return (
+    <Modal title={`Preview: ${title}`} onClose={onClose} wide>
+      <div className="row" style={{ marginBottom: 10 }}>
+        <span className="small muted grow">This is the Word file as it will download. Page breaks can differ slightly from Word.</span>
+        <button className="btn primary sm" onClick={onDownload}><FileDown />Download .docx</button>
+      </div>
+      {state.loading && <p className="muted">Preparing the preview…</p>}
+      <ErrorNote error={state.error} />
+      <div ref={box} className="docx-preview-box" />
+    </Modal>
+  );
+}
+
+function HistoryPanel({ data, editable, dirty, onCompare, onRestore, onExport, onPreview, onReload }) {
   const [from, setFrom] = useState(null);
   const [labeling, setLabeling] = useState(null);
   const { error, run } = useAction();
@@ -613,6 +649,7 @@ function HistoryPanel({ data, editable, dirty, onCompare, onRestore, onExport, o
                   : from?.id === r.id ? <button className="btn xs" onClick={() => setFrom(null)}>Cancel compare</button>
                     : <button className="btn xs" onClick={() => setFrom(r)}><GitCompareArrows />Compare…</button>}
                 <button className="btn xs ghost" onClick={() => setLabeling(r.id)}><Tag />{r.label ? "Rename" : "Name"}</button>
+                <button className="btn xs ghost" onClick={() => onPreview(r.number)}><Eye />Preview</button>
                 <button className="btn xs ghost" onClick={() => onExport(r.number)}><FileDown />.docx</button>
                 {editable && r.number !== current && <button className="btn xs ghost" disabled={dirty} title={dirty ? "Save or discard your changes first" : ""} onClick={() => onRestore(r)}><RotateCcw />Restore</button>}
               </div>
@@ -660,7 +697,7 @@ function RewriteModal({ doc, section, selection, onClose, onDone }) {
   const [instruction, setInstruction] = useState("");
   const [result, setResult] = useState(null);
   const { busy, error, run } = useAction();
-  const claude = ctx.status?.ai?.mode === "claude";
+  const claude = !!ctx.status?.aiFor?.drafting;
   const ask = () => run(async () => setResult(await api.post(`/api/documents/${doc.id}/suggestions`, { sectionId: section.id, instruction, selection })));
   return (
     <Modal title={selection ? `Rewrite selected text in “${section.heading}”` : `Rewrite “${section.heading}”`} onClose={onClose} wide>

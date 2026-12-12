@@ -163,8 +163,8 @@ export function Seg({ value, onChange, options }) {
   );
 }
 
-export function AiBadge({ mode, model }) {
-  if (mode === "claude") return <Pill tone="ai">Claude · {model}</Pill>;
+export function AiBadge({ mode, model, only }) {
+  if (mode === "claude") return <Pill tone="ai" title={only ? `Claude is used only for: ${only}. Everything else runs offline.` : undefined}>Claude · {model}{only ? ` · ${only} only` : ""}</Pill>;
   return <Pill tone="muted" title="No Anthropic credentials. Deterministic retrieval and heuristics only.">Offline mode</Pill>;
 }
 

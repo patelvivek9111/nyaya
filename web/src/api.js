@@ -28,6 +28,11 @@ export const api = {
   put: (url, data = {}) => fetch(url, { method: "PUT", headers: headers({ "Content-Type": "application/json" }), body: JSON.stringify(data) }).then(handle),
   upload: (url, form) => fetch(url, { method: "POST", headers: headers(), body: form }).then(handle),
   // Downloads go through fetch so the identity headers reach the audit log.
+  blob: async (url) => {
+    const res = await fetch(url, { headers: headers() });
+    if (!res.ok) { let m = `Request failed (${res.status})`; try { m = (await res.json()).error ?? m; } catch { /* not JSON */ } throw new Error(m); }
+    return res.blob();
+  },
   download: async (url, filename) => {
     const res = await fetch(url, { headers: headers() });
     if (!res.ok) throw new Error(`Download failed (${res.status})`);

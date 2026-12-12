@@ -17,8 +17,21 @@ function credentialsPresent() {
   return fs.existsSync(path.join(os.homedir(), ".config", "anthropic"));
 }
 
+// Which features may use Claude. NYAYA_CLAUDE_FEATURES limits it, e.g.
+// "drafting" to try Claude on drafting only; everything else stays offline.
+export const FEATURES = ["questions", "extraction", "contradictions", "tables", "adversarial", "drafting", "incoming", "ocr"];
+function allowed(feature) {
+  const list = String(process.env.NYAYA_CLAUDE_FEATURES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  return !feature || !list.length || list.includes(feature);
+}
+export function aiFor() {
+  const on = aiStatus().mode === "claude";
+  return Object.fromEntries(FEATURES.map((f) => [f, on && allowed(f)]));
+}
+
 let client = null;
-export function aiStatus() {
+export function aiStatus(feature) {
+  if (feature && !allowed(feature)) return { mode: "offline", model: null, reason: `Claude is switched off for ${feature} (NYAYA_CLAUDE_FEATURES).` };
   if (!credentialsPresent()) return { mode: "offline", model: null, reason: "No Anthropic credentials found (set ANTHROPIC_API_KEY to enable Claude)." };
   try {
     client ??= new Anthropic();
@@ -158,7 +171,7 @@ const QA_SCHEMA = {
 };
 
 export async function answerQuestion({ caseRec, sources, passages, question }) {
-  const status = aiStatus();
+  const status = aiStatus("questions");
   if (status.mode === "claude") {
     const ctx = selectContext(passages, question);
     const allowed = new Set(ctx.map((p) => p.id));
@@ -235,7 +248,7 @@ const EXTRACT_SCHEMA = {
 
 export async function extractFromSource({ caseRec, sources, source, passages }) {
   const own = passages.filter((p) => p.sourceId === source.id);
-  const status = aiStatus();
+  const status = aiStatus("extraction");
   if (status.mode === "claude") {
     const allowed = new Set(own.map((p) => p.id));
     const { data, model } = await callClaude({
@@ -310,7 +323,7 @@ const CX_SCHEMA = {
 };
 
 export async function findContradictions({ caseRec, sources, passages, events = [] }) {
-  const status = aiStatus();
+  const status = aiStatus("contradictions");
   if (status.mode === "claude") {
     const ctx = selectContext(passages, "time saw arrived left said statement");
     const allowed = new Set(ctx.map((p) => p.id));
@@ -391,7 +404,7 @@ function bestSentence(text, query) {
 
 export async function fillReviewRow({ caseRec, sources, source, passages, columns }) {
   const own = passages.filter((p) => p.sourceId === source.id);
-  const status = aiStatus();
+  const status = aiStatus("tables");
   if (status.mode === "claude") {
     const ctx = selectContext(own, columns.map((c) => `${c.label} ${c.question}`).join(" "), 300);
     const allowed = new Set(ctx.map((p) => p.id));
@@ -480,7 +493,7 @@ const OFFLINE_REVIEW = [
 ];
 
 export async function adversarialReview({ caseRec, sources, passages, theory }) {
-  const status = aiStatus();
+  const status = aiStatus("adversarial");
   if (status.mode === "claude") {
     const allowed = new Set(passages.map((p) => p.id));
     const { data, model } = await callClaude({
@@ -508,6 +521,14 @@ const DRAFT_RULES = `Drafting rules (in addition to the non-negotiable rules):
 - Never supply case law, statutes or legal tests. Where the document needs law, emit a placeholder sentence "AUTHORITY NEEDED: <what is needed>".
 - Never state a conclusion on guilt, liability, credibility, charging, plea, settlement or disclosure. Where the document needs such a decision, emit a placeholder sentence "ATTORNEY TO COMPLETE: <decision needed>".
 - Where sources conflict, present each account with its citation. Do not resolve the conflict.`;
+
+// Who the document is for. Prosecutors have duties of candour and disclosure
+// that private counsel do not; both stay within the record.
+function sideNote(caseRec) {
+  return caseRec.mode === "prosecution"
+    ? "You are drafting for the prosecuting office (the People). A prosecutor's duty is to seek justice, not only to win: present contrary and potentially exculpatory material fairly and never leave it out, and refer to the accused as the defendant, not as guilty."
+    : "You are drafting for the law firm representing its client in this matter. Advocate for the client within the record, but still present contrary material with its citations so the team sees the whole picture. Never invent or overstate facts.";
+}
 
 const DRAFT_SCHEMA = {
   type: "object",
@@ -557,7 +578,7 @@ function composeSentence(s, allowed) {
 }
 
 export async function draftDocument({ caseRec, sources, passages, title, skeleton, reviewed, instructions = "", tone = "", format = "", length = "", jurisdiction = "", precedents = [] }) {
-  const status = aiStatus();
+  const status = aiStatus("drafting");
   if (status.mode !== "claude") return { mode: "offline", model: null, sections: null };
   const query = `${title} ${instructions} ${reviewed.map((r) => r.text).join(" ")}`;
   const ctx = selectContext(passages, query);
@@ -569,7 +590,7 @@ export async function draftDocument({ caseRec, sources, passages, title, skeleto
     : "";
   const style = [tone && `Tone: ${tone}.`, format && `Format: ${format}.`, length && `Length: ${length}.`, jurisdiction && `Jurisdiction: ${jurisdiction} (for conventions only; do not state its law).`].filter(Boolean).join(" ");
   const { data, model } = await callClaude({
-    system: `${GUARDRAILS}\n\n${DRAFT_RULES}`,
+    system: `${GUARDRAILS}\n\n${DRAFT_RULES}\n\n${sideNote(caseRec)}`,
     record: renderRecord(caseRec, sources, ctx),
     task: `Draft the document "${title}" for ${caseRec.title}.\n${style}\n\nSections, in this order:\n${outline}\n\n<reviewed>\n${reviewedXml}\n</reviewed>${prec}\n\n${instructions ? `Instructions from the case team (follow them unless they conflict with the rules):\n${instructions}\n\n` : ""}Return every section in the order given, as paragraphs of sentences.`,
     schema: DRAFT_SCHEMA,
@@ -597,7 +618,7 @@ const REWRITE_SCHEMA = {
 // `history` holds earlier instructions when this is a follow-up request, and
 // `current` the latest proposed text being refined.
 export async function rewriteSection({ caseRec, sources, passages, heading, body, selected = null, instruction, history = [], current = null }) {
-  const status = aiStatus();
+  const status = aiStatus("drafting");
   if (status.mode !== "claude") {
     throw Object.assign(new Error("Rewriting with AI needs Claude. Set ANTHROPIC_API_KEY and restart the server; you can still edit the section by hand."), { status: 400 });
   }
@@ -611,7 +632,7 @@ export async function rewriteSection({ caseRec, sources, passages, heading, body
     : `<section>\n${target}\n</section>`;
   const earlier = history.length ? `\nEarlier requests on this text, already applied: ${history.map((h) => `"${h}"`).join("; ")}.` : "";
   const { data, model } = await callClaude({
-    system: `${GUARDRAILS}\n\n${DRAFT_RULES}`,
+    system: `${GUARDRAILS}\n\n${DRAFT_RULES}\n\n${sideNote(caseRec)}`,
     record: renderRecord(caseRec, sources, ctx),
     task: `Rewrite one section of a legal work product.\n\nSection heading: ${heading}\nInstruction from the case team: ${instruction}${earlier}\n\n${scope}\n\nRules for the rewrite:\n- Citations are tokens like [[SRC-1a2b3c4d.p004]]. Keep each one with the claim it supports. Do not invent tokens.\n- Keep every placeholder such as [AUTHORITY NEEDED: ...] or [ATTORNEY TO COMPLETE: ...] unless the instruction asks to reword it; never fill one in.\n- Do not add facts that are not in the text or in a cited passage. Do not add legal authority.\n- Change wording, tone, order, length or structure only as the instruction asks. Keep paragraphs separated by a blank line.`,
     schema: REWRITE_SCHEMA,
@@ -642,7 +663,7 @@ const ASPECTS = [
 
 export async function refineInstructions({ caseRec, instructions, docType = "", tone = "", format = "" }) {
   const text = String(instructions ?? "").trim();
-  const status = aiStatus();
+  const status = aiStatus("drafting");
   if (status.mode === "claude" && text) {
     const { data, model } = await callClaude({
       system: GUARDRAILS,
@@ -717,7 +738,7 @@ function offlineClaimCheck(sentenceText, passages) {
 }
 
 export async function reviewIncoming({ caseRec, sources, passages, name, text, sentences: splitter, legalRe }) {
-  const status = aiStatus();
+  const status = aiStatus("incoming");
   if (status.mode === "claude") {
     const ctx = selectContext(passages, text.slice(0, 20000));
     const allowed = new Set(ctx.map((p) => p.id));

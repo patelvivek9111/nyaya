@@ -73,7 +73,7 @@ function SideFoot({ me, onSignOut, onPassword, status, theme, toggleTheme }) {
   return (
     <div className="side-foot">
       <div className="side-row">
-        {status && <AiBadge mode={status.ai.mode} model={status.ai.model} />}
+        {status && <AiBadge mode={status.ai.mode} model={status.ai.model} only={status.ai.only} />}
         <div className="spacer" style={{ flex: 1 }} />
         <button className="icon-btn sm" onClick={toggleTheme} aria-label={theme === "dark" ? "Use light theme" : "Use dark theme"} title={theme === "dark" ? "Light theme" : "Dark theme"}>
           {theme === "dark" ? <Sun /> : <Moon />}

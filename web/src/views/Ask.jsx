@@ -102,7 +102,7 @@ export default function Ask() {
       <div className="composer">
         <textarea rows={2} value={q} placeholder="Ask a question about the record…" onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && q.trim()) { e.preventDefault(); ask(q.trim()); } }} />
         <div className="composer-foot">
-          <span className="muted small">{ai?.mode === "claude" ? `Claude · ${ai.model}` : "Offline: returns matching passages verbatim"}</span>
+          <span className="muted small">{ctx.status?.aiFor?.questions ? `Claude · ${ai.model}` : "Offline: returns matching passages verbatim"}</span>
           <span className="ml-auto faint tiny">Enter to send · Shift+Enter for a new line</span>
           <button className="btn primary send" disabled={busy || !q.trim()} onClick={() => ask(q.trim())} aria-label="Ask"><ArrowUp /></button>
         </div>

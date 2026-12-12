@@ -143,7 +143,7 @@ export default function Evidence() {
   const processed = ctx.sources.filter((s) => s.status === "processed").length;
   const [manual, setManual] = useState(null);
   const [converting, setConverting] = useState(null);
-  const claude = ctx.status?.ai?.mode === "claude";
+  const claude = !!ctx.status?.aiFor?.ocr;
   const tx = ctx.status?.transcription;
   const convert = (s) => run(async () => {
     const ocr = s.conversion === "ocr";

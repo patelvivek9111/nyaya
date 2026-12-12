@@ -32,14 +32,16 @@ function List() {
   const ctx = useCase();
   const [list, setList] = useState(null);
   const [adding, setAdding] = useState(false);
+  const [all, setAll] = useState(false);
   const { error, run } = useAction();
-  useEffect(() => { run(async () => setList(await api.get(`/api/cases/${ctx.c.id}/incoming`))); }, [ctx.c.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { run(async () => setList(await api.get(`/api/cases/${ctx.c.id}/incoming${all ? "?all=1" : ""}`))); }, [ctx.c.id, all]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <>
       <PageHead eyebrow="Work product" title="Incoming documents" sub={`Check a document from outside the ${ctx.c.mode === "prosecution" ? "office" : "firm"}, such as a ${ctx.c.mode === "prosecution" ? "defense motion" : "opposing brief or demand letter"}, against the case record. Each factual claim is marked supported, contradicted or not in the record, with the passages. Legal authority is listed for you to verify. Nyaya does not decide who is right.`}>
         <button className="btn primary" onClick={() => setAdding(true)}><Upload />Check a document</button>
       </PageHead>
       <ErrorNote error={error} />
+      <label className="row small muted" style={{ marginBottom: 10 }}><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />Show archived documents</label>
       {list && !list.length && <Empty title="No incoming documents yet">Upload or paste a document to check it against the record. <button className="link" onClick={() => setAdding(true)}>Check a document</button></Empty>}
       {list?.length > 0 && (
         <div className="table-card"><table className="table">
@@ -47,7 +49,7 @@ function List() {
           <tbody>
             {list.map((x) => (
               <tr key={x.id} className="wp-row" onClick={() => open(ctx.c.id, x.id)}>
-                <td><button className="link plain" onClick={() => open(ctx.c.id, x.id)}><strong>{x.name}</strong></button><div className="muted small">{x.kind}{x.from ? ` · from ${x.from}` : ""} · {x.words.toLocaleString()} words · added by {x.uploadedBy}</div></td>
+                <td><button className="link plain" onClick={() => open(ctx.c.id, x.id)}><strong>{x.name}</strong></button>{x.status === "archived" && <> <Pill tone="muted">Archived</Pill></>}<div className="muted small">{x.kind}{x.from ? ` · from ${x.from}` : ""} · {x.words.toLocaleString()} words · added by {x.uploadedBy}</div></td>
                 <td><span className="wp-sum">{Object.entries(ST).filter(([k]) => x.counts[k]).map(([k, [l, t]]) => <Pill key={k} tone={t}>{x.counts[k]} {l.toLowerCase()}</Pill>)}</span></td>
                 <td className="small">{x.reviewed} of {x.total}</td>
                 <td className="small">{fmtDate(x.checkedAt)}<div>{x.mode === "claude" ? <AiBadge mode="claude" model={x.model} /> : <span className="muted">Keyword check</span>}</div></td>
@@ -71,7 +73,7 @@ function AddIncoming({ onClose }) {
   const [from, setFrom] = useState("");
   const { busy, error, run } = useAction();
   const input = useRef(null);
-  const claude = ctx.status?.ai?.mode === "claude";
+  const claude = !!ctx.status?.aiFor?.incoming;
   const go = () => run(async () => {
     let x;
     if (how === "file") {
@@ -139,13 +141,22 @@ function Detail({ id }) {
       <PageHead eyebrow={`Incoming ${x.kind}${x.from ? ` · from ${x.from}` : ""}`} title={x.name} sub={`Added by ${x.uploadedBy} · ${fmtDate(x.at)}. Checked ${fmtDate(x.checkedAt)}.`}>
         <button className="btn" disabled={busy} onClick={() => run(async () => setX(await api.post(`/api/incoming/${id}/recheck`)))}><RotateCcw />Re-check</button>
         <button className="btn primary" disabled={busy} onClick={respond}><FilePen />Draft response outline</button>
-        <button className="btn ghost" disabled={busy} onClick={() => { if (window.confirm("Archive this incoming document?")) run(async () => { await api.patch(`/api/incoming/${id}`, { status: "archived" }); open(ctx.c.id); }); }}><Archive />Archive</button>
+        {x.status === "archived"
+          ? <button className="btn" disabled={busy} onClick={() => run(async () => { await api.patch(`/api/incoming/${id}`, { status: "active" }); setX(await api.get(`/api/incoming/${id}`)); })}><RotateCcw />Unarchive</button>
+          : <button className="btn ghost" disabled={busy} onClick={() => { if (window.confirm("Archive this incoming document? It can be brought back from the list.")) run(async () => { await api.patch(`/api/incoming/${id}`, { status: "archived" }); open(ctx.c.id); }); }}><Archive />Archive</button>}
       </PageHead>
       <ErrorNote error={error} />
       <Notice tone={x.mode === "claude" ? "info" : "warn"}>
         {x.mode === "claude" ? <>Claims identified and checked by <AiBadge mode="claude" model={x.model} />.</> : "Keyword check (offline mode): matches show which passages share terms with each sentence. Read the passage before relying on it."}
         {" "}Your review overrides the automatic result and is kept if you re-check.
       </Notice>
+      {x.status === "archived" && <Notice tone="warn">This document is archived: it is hidden from the list. Its claims and reviews are kept.</Notice>}
+      {x.droppedReviews?.length > 0 && (
+        <details className="small" style={{ margin: "8px 0" }}>
+          <summary>{x.droppedReviews.length} review(s) from earlier checks are no longer matched to a claim</summary>
+          <ul>{x.droppedReviews.map((d, i) => <li key={i}>“{d.text}”: {ST[d.review.status]?.[0] ?? d.review.status} by {d.review.by}, {fmtDate(d.review.at)}{d.review.note ? `. Note: ${d.review.note}` : ""} <span className="muted">(re-check {fmtDate(d.droppedAt)})</span></li>)}</ul>
+        </details>
+      )}
       <div className="toolbar">
         <Seg value={filter} onChange={setFilter} options={[["issues", "Needs attention", n("issues")], ["supported", "Supported", n("supported")], ["law", "Law and argument", n("law")], ["unreviewed", "Not reviewed", n("unreviewed")], ["all", "All", n("all")]]} />
       </div>
@@ -162,6 +173,12 @@ function Detail({ id }) {
             <blockquote className="serif in-text">“{c.text}”</blockquote>
             <div className="small muted">{c.explanation}</div>
             {c.review?.note && <div className="small">Note: {c.review.note}</div>}
+            {c.reviewHistory?.length > 0 && (
+              <details className="small muted">
+                <summary>Earlier reviews ({c.reviewHistory.length})</summary>
+                <ul>{[...c.reviewHistory].reverse().map((r, i) => <li key={i}>{ST[r.status]?.[0] ?? r.status} by {r.by} ({r.role}), {fmtDate(r.at)}{r.note ? `. Note: ${r.note}` : ""}</li>)}</ul>
+              </details>
+            )}
             {c.passageIds.length > 0 && <div className="cites">{c.passageIds.map((p) => <Cite key={p} id={p} compact />)}</div>}
           </li>
         ))}

@@ -125,7 +125,35 @@ const headingText = (h, i, layout) => {
   return `${ROMAN[i] ?? i + 1}. ${h.toUpperCase()}`;
 };
 
-export async function renderDocx({ doc, revision, rec, check, exportedBy, layout = layoutFor(doc) }) {
+// The court, from the jurisdiction when it is clear; otherwise a placeholder.
+// "California (fictional Riverbend County)" -> superior court, county of Riverbend.
+export function courtLines(jurisdiction = "") {
+  const m = String(jurisdiction).match(/^\s*California\b.*?\b([A-Z][A-Za-z .'-]+?) County\b/);
+  if (m) return ["SUPERIOR COURT OF THE STATE OF CALIFORNIA", `COUNTY OF ${m[1].replace(/^fictional\s+/i, "").trim().toUpperCase()}`];
+  return null;
+}
+
+// Privilege marking. Internal work product and client communications are
+// marked; documents meant for the court or the other side are not.
+export function confidentiality(doc, layout, mode) {
+  const g = doc.generatedWith ?? {};
+  if (layout === "pleading") return null;
+  if (doc.type === "client_update" || g.format === "email" && mode === "professional") return "PRIVILEGED & CONFIDENTIAL — ATTORNEY-CLIENT COMMUNICATION";
+  if (layout === "letter") return null;
+  return mode === "professional" ? "PRIVILEGED & CONFIDENTIAL — ATTORNEY WORK PRODUCT" : "CONFIDENTIAL — ATTORNEY WORK PRODUCT";
+}
+
+function attorneyBlock(c, office) {
+  const line = (t, ph = false) => new Paragraph({ spacing: { after: 0, line: 240 }, children: ph ? placeholderRuns(t) : [run(t)] });
+  return [
+    line("[ATTORNEY TO COMPLETE: attorney name, title and bar number]", true),
+    line(office?.name && !office.demo ? office.name : "[ATTORNEY TO COMPLETE: office name]", !(office?.name && !office.demo)),
+    line("[ATTORNEY TO COMPLETE: address, telephone and email]", true),
+    new Paragraph({ spacing: { before: 120, after: 360 }, children: c.mode === "prosecution" ? [run("Attorneys for the People")] : [run("Attorneys for "), ...placeholderRuns("[ATTORNEY TO COMPLETE: party represented]")] }),
+  ];
+}
+
+export async function renderDocx({ doc, revision, rec, check, exportedBy, layout = layoutFor(doc), office = null }) {
   const pById = Object.fromEntries(rec.passages.map((p) => [p.id, p]));
   const sById = Object.fromEntries(rec.sources.map((s) => [s.id, s]));
   const c = rec.case;
@@ -149,7 +177,10 @@ export async function renderDocx({ doc, revision, rec, check, exportedBy, layout
 
   const children = [];
   if (layout === "pleading") {
-    if (c.jurisdiction) children.push(new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 360 }, children: [run(c.jurisdiction.toUpperCase(), { bold: true })] }));
+    children.push(...attorneyBlock(c, office));
+    const court = courtLines(c.jurisdiction);
+    if (court) court.forEach((l, i) => children.push(new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: i === court.length - 1 ? 360 : 0 }, children: [run(l, { bold: true })] })));
+    else children.push(new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 360 }, children: placeholderRuns("[ATTORNEY TO COMPLETE: name of the court]") }));
     children.push(captionTable(c, revision.title, c.mode));
     children.push(new Paragraph({ spacing: { after: 240 }, children: [] }));
   } else if (layout === "memo") {
@@ -209,10 +240,11 @@ export async function renderDocx({ doc, revision, rec, check, exportedBy, layout
     }
   }
 
-  const header = final ? [] : [new Paragraph({
-    alignment: AlignmentType.RIGHT,
-    children: [run(`DRAFT — NOT FOR FILING · Rev. ${revision.number}`, { size: 16, color: "8A8A8A", characterSpacing: 20 })],
-  })];
+  const marking = confidentiality(doc, layout, c.mode);
+  const header = [
+    ...(marking ? [new Paragraph({ alignment: AlignmentType.CENTER, children: [run(marking, { size: 16, bold: true, characterSpacing: 20 })] })] : []),
+    ...(final ? [] : [new Paragraph({ alignment: AlignmentType.RIGHT, children: [run(`DRAFT — NOT FOR FILING · Rev. ${revision.number}`, { size: 16, color: "8A8A8A", characterSpacing: 20 })] })]),
+  ];
 
   const document = new Document({
     creator: "Nyaya",
