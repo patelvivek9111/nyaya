@@ -20,15 +20,18 @@ export default function OfficeLibrary() {
   const [log, setLog] = useState([]);
   const [editing, setEditing] = useState(null);
   const [viewing, setViewing] = useState(null);
+  const [versions, setVersions] = useState(null);
+  const [showArchived, setShowArchived] = useState(false);
   const { busy, error, run } = useAction();
   const attorney = ATTORNEY.test(getIdentity().role);
   const load = async () => {
-    const [t, p, a] = await Promise.all([api.get("/api/office/templates"), api.get("/api/office/precedents"), api.get("/api/office/audit")]);
+    const q = showArchived ? "?all=1" : "";
+    const [t, p, a] = await Promise.all([api.get(`/api/office/templates${q}`), api.get(`/api/office/precedents${q}`), api.get("/api/office/audit")]);
     setTpls(t);
     setPres(p);
     setLog(a);
   };
-  useEffect(() => { run(load); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { run(load); }, [showArchived]); // eslint-disable-line react-hooks/exhaustive-deps
   const act = (t, action) => run(async () => { await api.post(`/api/office/templates/${t.id}/${action}`); await load(); });
   const fromPrecedent = (p) => run(async () => {
     const full = await api.get(`/api/office/precedents/${p.id}`);
@@ -44,7 +47,9 @@ export default function OfficeLibrary() {
         {tab === "precedents" && <PrecedentUpload onDone={() => run(load)} />}
       </PageHead>
       <ErrorNote error={error} />
-      <div className="toolbar"><Seg value={tab} onChange={setTab} options={[["templates", "Templates", tpls?.templates.length], ["precedents", "Precedents", pres?.length], ["activity", "Activity"]]} /></div>
+      <div className="toolbar"><Seg value={tab} onChange={setTab} options={[["templates", "Templates", tpls?.templates.length], ["precedents", "Precedents", pres?.length], ["activity", "Activity"]]} />
+        {tab !== "activity" && <label className="row small muted ml-auto"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />Show archived</label>}
+      </div>
 
       {tab === "templates" && tpls && (
         tpls.templates.length ? (
@@ -57,10 +62,12 @@ export default function OfficeLibrary() {
                 <ol className="ol-secs">{t.sections.map((s, i) => <li key={i}>{s.fill === "fixed" && <Lock aria-label="Fixed wording" />}{s.heading} <span className="faint">· {s.fill === "record" ? tpls.builders[s.builder] ?? s.builder : FILL[s.fill]}</span></li>)}</ol>
                 <div className="small muted">Edited by {t.updatedBy} · {fmtDate(t.updatedAt)}{t.approvedBy ? ` · approved by ${t.approvedBy}, ${fmtDate(t.approvedAt)}` : ""}</div>
                 <div className="btn-row">
-                  <button className="btn xs" onClick={() => setEditing(t)}>Edit</button>
+                  {t.status !== "archived" && <button className="btn xs" onClick={() => setEditing(t)}>Edit</button>}
+                  {t.versions?.length > 0 && <button className="btn xs ghost" onClick={() => setVersions(t)}>Versions ({t.versions.length + 1})</button>}
+                  {t.status === "archived" && <button className="btn xs" disabled={!attorney || busy} onClick={() => act(t, "unarchive")}>Unarchive</button>}
                   {t.status === "draft" && <button className="btn xs primary" disabled={!attorney || busy} title={attorney ? "" : "Only an attorney or supervisor can approve"} onClick={() => act(t, "approve")}><BadgeCheck />Approve</button>}
                   {t.status === "approved" && <button className="btn xs" disabled={!attorney || busy} onClick={() => act(t, "unapprove")}>Withdraw approval</button>}
-                  <button className="btn xs ghost" disabled={!attorney || busy} onClick={() => { if (window.confirm(`Archive "${t.title}"? Existing drafts are not affected.`)) act(t, "archive"); }}><Archive />Archive</button>
+                  {t.status !== "archived" && <button className="btn xs ghost" disabled={!attorney || busy} onClick={() => { if (window.confirm(`Archive "${t.title}"? Existing drafts are not affected. It can be unarchived later.`)) act(t, "archive"); }}><Archive />Archive</button>}
                 </div>
               </div>
             ))}
@@ -80,7 +87,9 @@ export default function OfficeLibrary() {
                   <td className="small">{p.uploadedBy}<div className="muted">{fmtDate(p.uploadedAt)}</div></td>
                   <td><div className="btn-row">
                     <button className="btn xs" onClick={() => fromPrecedent(p)}><FileInput />Make template</button>
-                    <button className="icon-btn xs" aria-label="Archive precedent" onClick={() => { if (window.confirm(`Archive "${p.name}"?`)) run(async () => { await api.patch(`/api/office/precedents/${p.id}`, { status: "archived" }); await load(); }); }}><Trash2 /></button>
+                    {p.status === "archived"
+                      ? <button className="btn xs" onClick={() => run(async () => { await api.patch(`/api/office/precedents/${p.id}`, { status: "active" }); await load(); })}>Unarchive</button>
+                      : <button className="icon-btn xs" aria-label="Archive precedent" title="Archive (can be unarchived)" onClick={() => { if (window.confirm(`Archive "${p.name}"? It can be unarchived later.`)) run(async () => { await api.patch(`/api/office/precedents/${p.id}`, { status: "archived" }); await load(); }); }}><Archive /></button>}
                   </div></td>
                 </tr>
               ))}
@@ -93,9 +102,42 @@ export default function OfficeLibrary() {
         log.length ? <ul className="ol-log">{log.map((a) => <li key={a.id} className="small"><strong>{a.actor}</strong> <span className="muted">({a.role})</span> · {a.action.replace(".", " ")} · {a.detail.title ?? a.detail.name}{a.detail.version ? ` v${a.detail.version}` : ""} <span className="muted">· {fmtDate(a.at)}</span></li>)}</ul> : <p className="muted">No activity yet.</p>
       )}
 
+      {versions && <TemplateVersions t={versions} canRestore={!busy} onClose={() => setVersions(null)} onRestored={() => { setVersions(null); run(load); }} />}
       {editing && <TemplateEditor t={editing} builders={tpls?.builders ?? {}} categories={tpls?.categories ?? []} onClose={() => setEditing(null)} onSaved={async () => { setEditing(null); await run(load); }} />}
       {viewing && <Modal title={viewing.name} onClose={() => setViewing(null)} wide><pre className="ol-text serif">{viewing.text}</pre></Modal>}
     </>
+  );
+}
+
+// Every saved version of a template, newest first. Restoring puts an earlier
+// version back as a new version, which needs approving again.
+function TemplateVersions({ t, canRestore, onClose, onRestored }) {
+  const { busy, error, run } = useAction();
+  const all = [{ version: t.version, title: t.title, sections: t.sections, updatedBy: t.updatedBy, updatedAt: t.updatedAt, status: t.status, approvedBy: t.approvedBy, current: true }, ...[...(t.versions ?? [])].reverse()];
+  const restore = (v) => run(async () => {
+    const note = window.prompt(`Restore version ${v.version} of "${t.title}"? It becomes version ${t.version + 1} and needs approving again. Reason (optional):`, "");
+    if (note === null) return;
+    await api.post(`/api/office/templates/${t.id}/restore`, { version: v.version, note });
+    onRestored();
+  });
+  return (
+    <Modal title={`Versions: ${t.title}`} onClose={onClose} wide>
+      <ErrorNote error={error} />
+      <ul className="ol-versions">
+        {all.map((v) => (
+          <li key={v.version} className="ol-card" style={{ marginBottom: 10 }}>
+            <div className="row wrap">
+              <strong>Version {v.version}</strong>
+              {v.current ? <Pill tone="info">Current</Pill> : v.approvedBy ? <Pill tone="ok">Was approved by {v.approvedBy}</Pill> : <Pill tone="muted">Not approved</Pill>}
+              <span className="small muted ml-auto">{v.updatedBy} · {fmtDate(v.updatedAt)}</span>
+            </div>
+            {v.title !== t.title && <div className="small">Title: {v.title}</div>}
+            <ol className="ol-secs">{v.sections.map((s, i) => <li key={i}>{s.heading}{s.fill === "fixed" && s.text ? <span className="faint"> · fixed wording: “{s.text.slice(0, 120)}{s.text.length > 120 ? "…" : ""}”</span> : null}</li>)}</ol>
+            {!v.current && <button className="btn xs" disabled={busy || !canRestore || t.status === "archived"} onClick={() => restore(v)}>Restore this version</button>}
+          </li>
+        ))}
+      </ul>
+    </Modal>
   );
 }
 

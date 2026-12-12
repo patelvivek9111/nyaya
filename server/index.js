@@ -103,7 +103,7 @@ function caseData(caseId) {
 }
 
 // ---------------------------------------------------------------------------
-app.get("/api/status", (req, res) => res.json({ ai: ai.aiStatus(), transcription: transcribeStatus(), version: "0.1.0" }));
+app.get("/api/status", (req, res) => res.json({ ai: { ...ai.aiStatus(), only: process.env.NYAYA_CLAUDE_FEATURES || null }, aiFor: ai.aiFor(), transcription: transcribeStatus(), version: "0.1.0" }));
 
 app.get("/api/cases", (req, res) => {
   res.json(
@@ -617,7 +617,7 @@ function needsText(s, kind) {
 app.post("/api/sources/:id/read", wrap(async (req, res) => {
   const s = need("sources", req.params.id);
   needsText(s, "ocr");
-  if (ai.aiStatus().mode !== "claude") throw bad("Reading scans needs Claude, which is not configured (offline mode). Attach a typed transcript instead.");
+  if (ai.aiStatus("ocr").mode !== "claude") throw bad("Reading scans needs Claude, which is not configured (offline mode). Attach a typed transcript instead.");
   const r = await ai.readScanned({ buffer: store.readFile(s.storedAs), ext: path.extname(s.name).toLowerCase(), name: s.name });
   attachText({ source: s, pages: r.pages, textFrom: { method: "ocr", model: r.model, illegible: r.illegible, notes: r.notes }, actor: actor(req) });
   res.json(s);
@@ -955,7 +955,7 @@ app.post("/api/tables/:id/fill", wrap(async (req, res) => {
   }
   const tally = { rows: todo.length, filled: 0, notStated: 0, unsupported: 0, reused: 0 };
   tally.reused = rowsFor(t).length * t.columns.length - todo.reduce((n, r) => n + r.cols.length, 0);
-  let mode = ai.aiStatus().mode;
+  let mode = ai.aiStatus("tables").mode;
   let model = null;
   const at = new Date().toISOString();
   const queue = [...todo];
@@ -1107,7 +1107,7 @@ app.get("/api/office/templates", wrap((req, res) => {
 app.post("/api/office/templates", wrap((req, res) => {
   const who = actor(req);
   const at = new Date().toISOString();
-  const t = store.insert("office_templates", { ...cleanTemplateBody(req.body), status: "draft", version: 1, createdBy: who.name, createdAt: at, updatedBy: who.name, updatedAt: at, approvedBy: null, approvedAt: null, fromPrecedent: req.body.fromPrecedent ?? null, officeId: req.user.officeId }, { persist: false });
+  const t = store.insert("office_templates", { ...cleanTemplateBody(req.body), status: "draft", version: 1, createdBy: who.name, createdAt: at, updatedBy: who.name, updatedById: who.id ?? null, updatedAt: at, versions: [], approvedBy: null, approvedAt: null, fromPrecedent: req.body.fromPrecedent ?? null, officeId: req.user.officeId }, { persist: false });
   store.audit(officeLog(), who, "template.created", t.id, { title: t.title }, { persist: false });
   store.save();
   res.json(t);
@@ -1117,19 +1117,53 @@ app.put("/api/office/templates/:id", wrap((req, res) => {
   const t = need("office_templates", req.params.id);
   if (t.status === "archived") throw conflict("This template is archived.");
   const who = actor(req);
-  // Any change to an approved template sends it back for approval.
-  Object.assign(t, cleanTemplateBody(req.body, t), { status: "draft", version: t.version + 1, updatedBy: who.name, updatedAt: new Date().toISOString(), approvedBy: null, approvedAt: null });
-  store.audit(officeLog(), who, "template.edited", t.id, { title: t.title, version: t.version }, { persist: false });
+  // Any change to an approved template sends it back for approval. The
+  // version it replaces is kept, so it can be compared and restored.
+  const next = cleanTemplateBody(req.body, t);
+  const changed = TEMPLATE_FIELDS.filter((k) => JSON.stringify(next[k] ?? null) !== JSON.stringify(t[k] ?? null));
+  if (!changed.length) return res.json(t);
+  keepTemplateVersion(t);
+  Object.assign(t, next, { status: "draft", version: t.version + 1, updatedBy: who.name, updatedById: who.id ?? null, updatedAt: new Date().toISOString(), approvedBy: null, approvedAt: null });
+  store.audit(officeLog(), who, "template.edited", t.id, { title: t.title, version: t.version, changed, sectionsBefore: t.versions.at(-1).sections.map((s) => s.heading), sectionsAfter: t.sections.map((s) => s.heading) }, { persist: false });
   store.save();
   res.json(t);
 }));
 
-app.post("/api/office/templates/:id/:action(approve|archive|unapprove)", wrap((req, res) => {
+const TEMPLATE_FIELDS = ["title", "category", "mode", "description", "sections"];
+function keepTemplateVersion(t) {
+  t.versions ??= [];
+  t.versions.push({ version: t.version, ...Object.fromEntries(TEMPLATE_FIELDS.map((k) => [k, t[k] ?? null])), status: t.status, updatedBy: t.updatedBy, updatedAt: t.updatedAt, approvedBy: t.approvedBy ?? null, approvedAt: t.approvedAt ?? null });
+  if (t.versions.length > 100) t.versions.splice(0, t.versions.length - 100);
+}
+
+// Puts an earlier version back as a new version (awaiting approval again).
+app.post("/api/office/templates/:id/restore", wrap((req, res) => {
+  const t = need("office_templates", req.params.id);
+  if (t.status === "archived") throw conflict("This template is archived. Restore it from the archive first.");
+  const v = (t.versions ?? []).find((x) => x.version === Number(req.body.version));
+  if (!v) throw Object.assign(new Error("That version was not found."), { status: 404 });
+  const who = actor(req);
+  keepTemplateVersion(t);
+  Object.assign(t, Object.fromEntries(TEMPLATE_FIELDS.map((k) => [k, v[k]])), { status: "draft", version: t.version + 1, updatedBy: who.name, updatedById: who.id ?? null, updatedAt: new Date().toISOString(), approvedBy: null, approvedAt: null });
+  store.audit(officeLog(), who, "template.restored", t.id, { title: t.title, version: t.version, restoredFrom: v.version, note: String(req.body.note ?? "").slice(0, 500) }, { persist: false });
+  store.save();
+  res.json(t);
+}));
+
+app.post("/api/office/templates/:id/:action(approve|archive|unapprove|unarchive)", wrap((req, res) => {
   const t = need("office_templates", req.params.id);
   const who = actor(req);
   if (!DECIDER.test(who.role)) throw forbidden(`Only an attorney or supervisor can ${req.params.action} office templates. Current role: ${who.role}.`);
   const at = new Date().toISOString();
-  if (req.params.action === "approve") Object.assign(t, { status: "approved", approvedBy: who.name, approvedAt: at });
+  if (req.params.action === "approve") {
+    if (t.status !== "draft") throw conflict(t.status === "archived" ? "This template is archived." : "This version is already approved.");
+    // Four eyes: with the office's approval rule on, the person who wrote this
+    // version cannot approve it.
+    const office = store.get("offices", req.user?.officeId);
+    if (office?.settings?.requireDraftApproval !== false && t.updatedById && t.updatedById === who.id) throw forbidden("You made this version, so another attorney or supervisor must approve it.");
+    Object.assign(t, { status: "approved", approvedBy: who.name, approvedAt: at });
+  }
+  if (req.params.action === "unarchive") { if (t.status !== "archived") throw conflict("This template is not archived."); Object.assign(t, { status: "draft", approvedBy: null, approvedAt: null }); }
   if (req.params.action === "unapprove") Object.assign(t, { status: "draft", approvedBy: null, approvedAt: null });
   if (req.params.action === "archive") Object.assign(t, { status: "archived" });
   store.audit(officeLog(), who, `template.${req.params.action}d`, t.id, { title: t.title, version: t.version }, { persist: false });
@@ -1148,7 +1182,7 @@ app.post("/api/office/import-sections", upload.single("file"), wrap(async (req, 
 const precedentSummary = ({ text, ...p }) => ({ ...p, words: text.match(/\S+/g)?.length ?? 0, excerpt: text.slice(0, 400) });
 
 app.get("/api/office/precedents", wrap((req, res) => {
-  res.json(mine("precedents").filter((p) => p.status !== "archived").filter(visibleTo(req.query.mode)).map(precedentSummary).sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt)));
+  res.json(mine("precedents").filter((p) => p.status !== "archived" || req.query.all).filter(visibleTo(req.query.mode)).map(precedentSummary).sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt)));
 }));
 
 app.get("/api/office/audit", wrap((req, res) => {
@@ -1193,9 +1227,11 @@ app.patch("/api/office/precedents/:id", wrap((req, res) => {
   if (req.body.category && drafts.CATEGORIES.includes(req.body.category)) patch.category = req.body.category;
   if (req.body.mode !== undefined) patch.mode = libMode(req.body.mode);
   if (req.body.description !== undefined) patch.description = String(req.body.description).slice(0, 1000);
-  if (req.body.status === "archived") patch.status = "archived";
+  if (req.body.status === "archived" || req.body.status === "active") patch.status = req.body.status;
+  const before = Object.fromEntries(Object.keys(patch).map((k) => [k, p[k] ?? null]));
+  if (Object.keys(patch).every((k) => JSON.stringify(patch[k]) === JSON.stringify(before[k]))) return res.json(precedentSummary(p));
   store.update("precedents", p.id, patch, { persist: false });
-  store.audit(officeLog(), actor(req), patch.status ? "precedent.archived" : "precedent.edited", p.id, { name: p.name }, { persist: false });
+  store.audit(officeLog(), actor(req), patch.status === "archived" ? "precedent.archived" : patch.status === "active" ? "precedent.unarchived" : "precedent.edited", p.id, { name: p.name, before, after: patch }, { persist: false });
   store.save();
   res.json(precedentSummary(mineGet("precedents", p.id)));
 }));
@@ -1278,7 +1314,7 @@ app.post("/api/cases/:id/documents", wrap(async (req, res) => {
     const opts = { instructions, tables: tableIds };
     const base = drafts.buildDraft(spec, rec, opts);
     mode = "heuristic";
-    if (ai.aiStatus().mode === "claude") {
+    if (ai.aiStatus("drafting").mode === "claude") {
       const ctx = drafts.draftContext(rec, opts);
       const reviewed = [
         ...ctx.reviewed.map((a) => ({ text: a.text, ids: a.support, kind: a.kind })),
@@ -1452,7 +1488,7 @@ async function checkIncoming(c, name, text) {
 
 app.get("/api/cases/:id/incoming", wrap((req, res) => {
   need("cases", req.params.id);
-  res.json(store.all("incoming", { caseId: req.params.id }).filter((x) => x.status !== "archived").map(incomingSummary).sort((a, b) => b.at.localeCompare(a.at)));
+  res.json(store.all("incoming", { caseId: req.params.id }).filter((x) => x.status !== "archived" || req.query.all).map(incomingSummary).sort((a, b) => b.at.localeCompare(a.at)));
 }));
 
 app.post("/api/cases/:id/incoming", upload.single("file"), wrap(async (req, res) => {
@@ -1488,9 +1524,16 @@ app.post("/api/incoming/:id/recheck", wrap(async (req, res) => {
   const reviewed = x.claims.filter((cl) => cl.review);
   const result = await checkIncoming(c, x.name, x.text);
   // Keep people's reviews on claims whose text did not change.
-  for (const cl of result.claims) cl.review = reviewed.find((r) => r.text === cl.text)?.review ?? null;
+  for (const cl of result.claims) {
+    const was = reviewed.find((r) => r.text === cl.text);
+    cl.review = was?.review ?? null;
+    cl.reviewHistory = was?.reviewHistory ?? [];
+  }
+  // Reviews on claims the new check no longer finds are kept on the record.
+  const dropped = reviewed.filter((r) => !result.claims.some((cl) => cl.text === r.text));
+  if (dropped.length) (x.droppedReviews ??= []).push(...dropped.map((r) => ({ text: r.text, review: r.review, droppedAt: new Date().toISOString() })));
   Object.assign(x, result, { checkedAt: new Date().toISOString() });
-  store.audit(c.id, actor(req), "incoming.rechecked", x.id, { name: x.name, mode: result.mode, claims: result.claims.length, keptReviews: result.claims.filter((cl) => cl.review).length }, { persist: false });
+  store.audit(c.id, actor(req), "incoming.rechecked", x.id, { name: x.name, mode: result.mode, claims: result.claims.length, keptReviews: result.claims.filter((cl) => cl.review).length, droppedReviews: dropped.map((r) => ({ claim: r.text.slice(0, 200), status: r.review.status, by: r.review.by })) }, { persist: false });
   store.save();
   res.json(x);
 }));
@@ -1500,6 +1543,8 @@ app.patch("/api/incoming/:id/claims/:cid", wrap((req, res) => {
   const cl = x.claims.find((k) => k.id === req.params.cid);
   if (!cl) throw Object.assign(new Error("Claim not found."), { status: 404 });
   const who = actor(req);
+  const before = cl.review ? { ...cl.review } : null;
+  if (before) (cl.reviewHistory ??= []).push(before);
   if (req.body.clear) cl.review = null;
   else {
     const status = ai.CLAIM_STATUSES.includes(req.body.status) ? req.body.status : cl.status;
@@ -1507,15 +1552,18 @@ app.patch("/api/incoming/:id/claims/:cid", wrap((req, res) => {
     const ids = Array.isArray(req.body.passageIds) ? req.body.passageIds.filter((id) => passages.some((p) => p.id === id)) : cl.review?.passageIds ?? cl.passageIds;
     cl.review = { status, passageIds: ids, note: String(req.body.note ?? "").slice(0, 2000), by: who.name, role: who.role, at: new Date().toISOString(), was: cl.status };
   }
-  store.audit(x.caseId, who, "incoming.claim_reviewed", x.id, { claim: cl.id, status: cl.review?.status ?? "cleared", was: cl.status }, { persist: false });
+  store.audit(x.caseId, who, "incoming.claim_reviewed", x.id, { claim: cl.id, claimText: cl.text.slice(0, 300), status: cl.review?.status ?? "cleared", was: cl.status, before: before && { status: before.status, by: before.by, note: before.note, passageIds: before.passageIds }, after: cl.review && { status: cl.review.status, note: cl.review.note, passageIds: cl.review.passageIds } }, { persist: false });
   store.save();
   res.json(x);
 }));
 
 app.patch("/api/incoming/:id", wrap((req, res) => {
   const x = need("incoming", req.params.id);
-  if (req.body.status === "archived") x.status = "archived";
-  store.audit(x.caseId, actor(req), "incoming.archived", x.id, { name: x.name }, { persist: false });
+  const to = req.body.status === "archived" || req.body.status === "active" ? req.body.status : null;
+  if (!to) throw bad("Nothing to change.");
+  if (x.status === to) return res.json(incomingSummary(x));
+  x.status = to;
+  store.audit(x.caseId, actor(req), to === "archived" ? "incoming.archived" : "incoming.unarchived", x.id, { name: x.name }, { persist: false });
   store.save();
   res.json(incomingSummary(x));
 }));
@@ -1654,8 +1702,9 @@ app.get("/api/documents/:id/export.docx", wrap(async (req, res) => {
   const check = drafts.checkDocument({ sections: revision.sections }, rec);
   const who = actor(req);
   const officeTpl = d.generatedWith?.officeTemplate ? mineGet("office_templates", d.generatedWith.officeTemplate) : null;
-  const buf = await renderDocx({ doc: d, revision, rec, check, exportedBy: who, layout: layoutFor(d, officeTpl) });
-  store.audit(d.caseId, who, "export.docx", d.id, { revision: n, status: d.status, ...check.summary });
+  const buf = await renderDocx({ doc: d, revision, rec, check, exportedBy: who, layout: layoutFor(d, officeTpl), office: store.get("offices", rec.case.officeId) ?? null });
+  // A preview shows the file inside Nyaya; only a download is an export.
+  if (req.query.preview !== "1") store.audit(d.caseId, who, "export.docx", d.id, { revision: n, status: d.status, ...check.summary });
   const safe = `${rec.case.caseNumber || rec.case.id}-${revision.title}`.replace(/[^\w.-]+/g, "-").replace(/-+/g, "-").slice(0, 100);
   res.type("application/vnd.openxmlformats-officedocument.wordprocessingml.document").attachment(`${safe}-rev${n}.docx`).send(buf);
 }));
@@ -1721,5 +1770,5 @@ if (fs.existsSync(dist)) {
 
 app.listen(PORT, () => {
   const s = ai.aiStatus();
-  console.log(`Nyaya API on http://localhost:${PORT}  (AI: ${s.mode}${s.model ? ` / ${s.model}` : ""})`);
+  console.log(`Nyaya API on http://localhost:${PORT}  (AI: ${s.mode}${s.model ? ` / ${s.model}` : ""}${s.mode === "claude" && process.env.NYAYA_CLAUDE_FEATURES ? `, only for: ${process.env.NYAYA_CLAUDE_FEATURES}` : ""})`);
 });
