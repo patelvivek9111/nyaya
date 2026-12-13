@@ -389,6 +389,7 @@ export function report(officeId) {
     ssoConf ? `${ssoConf.name} (${new URL(ssoConf.issuer).host}).${office?.settings?.ssoOnly ? " Password sign-in is off except for administrators." : " Password sign-in is still allowed; Office rules can turn it off."}` : "Not set up. Connect the agency's identity provider (NYAYA_OIDC_ISSUER, NYAYA_OIDC_CLIENT_ID) for central accounts and phishing-resistant sign-in.");
   add("AC-7", "Sign-in", "Lockout after failed attempts", "ok", "5 failed passwords or codes lock an account for 15 minutes.");
   add("AC-11, AC-12", "Sign-in", "Session lock and end", auth.IDLE_MS <= 30 * 60e3 ? "ok" : "fail", `Signed out after ${auth.IDLE_MS / 60e3} minutes idle; 12 hours at most.`);
+  add("AC-10", "Sign-in", "Concurrent session limit", auth.MAX_SESSIONS ? "ok" : "warn", auth.MAX_SESSIONS ? `At most ${auth.MAX_SESSIONS} sessions per person; a new sign-in ends the oldest.` : "No limit. Set NYAYA_MAX_SESSIONS (the CJIS profile uses 3). Administrators can still see and end sessions.");
   add("AC-8", "Sign-in", "System use notification", process.env.NYAYA_SIGNIN_NOTICE ? "ok" : "warn", process.env.NYAYA_SIGNIN_NOTICE ? "Agency wording (NYAYA_SIGNIN_NOTICE)." : "Default wording. Replace with the agency's approved text (NYAYA_SIGNIN_NOTICE).");
   const legacy = users.filter((u) => auth.needsRehash(u.passwordHash)).length;
   add("IA-5", "Sign-in", "Password rules and storage", process.env.NYAYA_PASSWORD_BLOCKLIST ? (legacy ? "warn" : "ok") : "warn",

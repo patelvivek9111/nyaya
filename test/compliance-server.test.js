@@ -228,3 +228,32 @@ test("the API rate limit answers 429 with Retry-After", async () => {
   assert.ok(Number(last.headers.get("retry-after")) > 0);
   await stop(child);
 });
+
+test("concurrent session limit: a new sign-in ends the oldest sessions beyond it (AC-10)", async () => {
+  const p = port();
+  const child = await start({ PORT: String(p), NYAYA_DATA_DIR: dataDir("sessions"), NYAYA_MAX_SESSIONS: "2" });
+  const B = `http://localhost:${p}`;
+  const login = async () => {
+    const r = await fetch(`${B}/api/auth/login`, { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "nyaya" }, body: JSON.stringify({ username: "kdavis", password: DEMO_PASSWORD }) });
+    return r.headers.getSetCookie().map((c) => c.split(";")[0]).find((c) => c.startsWith("nyaya_session="));
+  };
+  const me = async (cookie) => (await fetch(`${B}/api/auth/me`, { headers: { Cookie: cookie } })).status;
+  const first = await login();
+  await new Promise((r) => setTimeout(r, 20));
+  const second = await login();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(await me(second), 200);
+  const third = await login();
+  assert.equal(await me(first), 401, "the oldest session ended");
+  assert.equal(await me(second), 200);
+  assert.equal(await me(third), 200);
+  const admin = await (async () => {
+    const r = await fetch(`${B}/api/auth/login`, { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "nyaya" }, body: JSON.stringify({ username: "jwhitfield", password: DEMO_PASSWORD }) });
+    return r.headers.getSetCookie().map((c) => c.split(";")[0]).find((c) => c.startsWith("nyaya_session="));
+  })();
+  const log = await (await fetch(`${B}/api/office/audit?auth=1`, { headers: { Cookie: admin, "X-Requested-With": "nyaya" } })).json();
+  assert.ok(log.some((e) => e.action === "auth.sessions_limited" && e.detail.limit === 2));
+  const rep = await (await fetch(`${B}/api/admin/compliance`, { headers: { Cookie: admin, "X-Requested-With": "nyaya" } })).json();
+  assert.equal(rep.controls.find((c) => c.ref === "AC-10").status, "ok");
+  await stop(child);
+});

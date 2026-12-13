@@ -23,6 +23,9 @@ export const IDLE_MS = IDLE_MINUTES * 60e3;
 const MAX_FAILS = 5;
 const LOCK_MS = 15 * 60e3;
 export const MIN_PASSWORD = 12;
+// Concurrent sessions per person (NIST 800-53 AC-10). 0 = no limit; the CJIS
+// profile defaults to 3. A new sign-in ends the oldest sessions beyond it.
+export const MAX_SESSIONS = Math.max(0, Math.floor(Number(process.env.NYAYA_MAX_SESSIONS ?? (process.env.NYAYA_COMPLIANCE === "cjis" ? 3 : 0)) || 0));
 
 // Roles that may record attorney decisions (disclosure, final drafts,
 // template approval). Set by an office administrator, not by the user.
@@ -144,6 +147,15 @@ export function startSession(res, user, req, extra = {}) {
   // right; NYAYA_SECURE_COOKIES=1 forces Secure cookies regardless.
   const secure = req.secure || process.env.NYAYA_SECURE_COOKIES === "1";
   res.cookie(COOKIE, token, { httpOnly: true, sameSite: "strict", secure, path: "/", maxAge: ABSOLUTE_MS });
+  if (MAX_SESSIONS) {
+    const mine = store.all("sessions").filter((s) => s.userId === user.id).sort((a, b) => b.lastSeen - a.lastSeen || String(b.createdAt).localeCompare(String(a.createdAt)));
+    const extra = mine.slice(MAX_SESSIONS).filter((s) => s.id !== tokenHash(token));
+    if (extra.length) {
+      const ids = new Set(extra.map((s) => s.id));
+      store.remove("sessions", (s) => ids.has(s.id));
+      store.audit(`office:${user.officeId}`, { name: user.name, role: user.role }, "auth.sessions_limited", user.id, { ended: extra.length, limit: MAX_SESSIONS });
+    }
+  }
 }
 
 export function endSession(req, res) {
