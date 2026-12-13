@@ -207,3 +207,28 @@ The remaining technical blockers are now supported in the software. Each is swit
 - Pentest: only the expected LOW finding (no HSTS over plain HTTP).
 
 **What remains** is organisational: agreements, screening, training, the incident response plan, an independent penetration test and the CSA audit. Recommended software additions are SSO with phishing-resistant authenticators and malware scanning of uploads. See `docs/compliance-implementation-plan.md`.
+
+## 9. Addendum: single sign-on and virus scanning (added 2026-12-13)
+
+**Single sign-on (IA-2, IA-8)**
+- Uses OpenID Connect: the authorization code flow with PKCE, state and nonce. The ID token is fully verified, and only RS256, PS256 or ES256 signatures are accepted.
+- Multi-factor done at the identity provider satisfies Nyaya's two-step requirement.
+- Each account is bound to the provider's stable subject id, so a reassigned email address cannot take over an account.
+- An office can turn on "single sign-on only". Administrators keep password plus two-step sign-in as the way in if the provider is down.
+- The tests (`test/sso-scan.test.js`) use a fake identity provider that signs real tokens. Refused cases:
+  - wrong audience, issuer or nonce;
+  - expired, future-dated or subject-less tokens;
+  - a forged signature, an unknown key, `alg: none` and HS256;
+  - a missing or forged state;
+  - a replayed callback;
+  - a subject linked to someone else.
+
+**Virus scanning (SI-3)**
+- Every upload route scans with ClamAV (INSTREAM) or a command-line scanner such as Microsoft Defender before anything is stored.
+- A threat refuses the whole upload, is audited and raises an alert.
+- If the scanner is unreachable, uploads are refused (fail closed).
+- The CJIS profile requires a scanner before the server starts.
+
+**Results**
+- 239 tests: 238 pass, 1 skipped (needs an API key).
+- Pentest: only the expected LOW finding (no HSTS over HTTP).

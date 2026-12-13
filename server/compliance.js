@@ -28,6 +28,8 @@ import * as auth from "./auth.js";
 import * as mfa from "./mfa.js";
 import { FIPS_ERROR } from "./env.js";
 import { credentialsPresent } from "./ai.js";
+import * as scan from "./scan.js";
+import * as sso from "./sso.js";
 
 export const PROFILE = process.env.NYAYA_COMPLIANCE === "cjis" ? "cjis" : null;
 const SYSTEM = { name: "Nyaya", role: "system" };
@@ -80,8 +82,10 @@ export function startupProblems() {
   if (!backups) p.push("Backups are not set up. Set NYAYA_BACKUP_DIR to a folder outside the data folder (ideally another disk or site).");
   else if (within(backups, store.DATA_DIR) || path.resolve(backups) === path.resolve(store.DATA_DIR)) p.push("NYAYA_BACKUP_DIR must be outside the data folder.");
   if (process.env.NYAYA_REQUIRE_MFA !== "1") p.push("Two-step sign-in must be required (NYAYA_REQUIRE_MFA=1).");
+  if (!scan.scanner()) p.push("Virus scanning of uploads is not set up. Set NYAYA_CLAMAV (a ClamAV daemon) or NYAYA_SCAN_COMMAND.");
   const idle = Number(process.env.NYAYA_IDLE_MINUTES || 30);
   if (idle > 30) p.push("NYAYA_IDLE_MINUTES must be 30 or less.");
+  p.push(...sso.problems());
   return p;
 }
 
@@ -380,6 +384,9 @@ export function report(officeId) {
   const noMfa = users.filter((u) => !u.mfaEnabled).length;
   add("IA-2(1)(2)", "Sign-in", "Two-step sign-in", mfaReq ? (noMfa ? "warn" : "ok") : "fail",
     mfaReq ? (noMfa ? `Required. ${noMfa} active account${noMfa === 1 ? " has" : "s have"} not set it up yet (they must at next sign-in).` : `Required${mfa.forcedByServer() ? " by the server" : ""}; every active account uses it.`) : "Not required for this office. Turn it on under Office rules.");
+  const ssoConf = sso.config();
+  add("IA-2, IA-8", "Sign-in", "Single sign-on with the organisation's identity provider", ssoConf ? "ok" : "warn",
+    ssoConf ? `${ssoConf.name} (${new URL(ssoConf.issuer).host}).${office?.settings?.ssoOnly ? " Password sign-in is off except for administrators." : " Password sign-in is still allowed; Office rules can turn it off."}` : "Not set up. Connect the agency's identity provider (NYAYA_OIDC_ISSUER, NYAYA_OIDC_CLIENT_ID) for central accounts and phishing-resistant sign-in.");
   add("AC-7", "Sign-in", "Lockout after failed attempts", "ok", "5 failed passwords or codes lock an account for 15 minutes.");
   add("AC-11, AC-12", "Sign-in", "Session lock and end", auth.IDLE_MS <= 30 * 60e3 ? "ok" : "fail", `Signed out after ${auth.IDLE_MS / 60e3} minutes idle; 12 hours at most.`);
   add("AC-8", "Sign-in", "System use notification", process.env.NYAYA_SIGNIN_NOTICE ? "ok" : "warn", process.env.NYAYA_SIGNIN_NOTICE ? "Agency wording (NYAYA_SIGNIN_NOTICE)." : "Default wording. Replace with the agency's approved text (NYAYA_SIGNIN_NOTICE).");
@@ -417,6 +424,10 @@ export function report(officeId) {
   const claudeKey = credentialsPresent() || !!(transcribeHost && !isInternalHost(transcribeHost));
   add("SA-9, PS-7", "Outside services", "Claude and hosted transcription", !gate.allowed ? "ok" : claudeKey ? (PROFILE === "cjis" ? "ok" : "warn") : "ok",
     !gate.allowed ? `Off. ${gate.reason}` : claudeKey ? (PROFILE === "cjis" ? "On: the agency confirmed a CJIS Security Addendum with the provider." : "On: case text is sent to Anthropic. For criminal justice information this needs a CJIS Security Addendum, or switch it off under Office rules.") : "No outside AI service is configured.");
+  const sc = scan.scanner();
+  const scanFailing = scan.stats.lastErrorAt && (!scan.stats.lastOkAt || scan.stats.lastErrorAt > scan.stats.lastOkAt);
+  add("SI-3", "Uploads", "Virus and malware scanning", !sc ? "fail" : scanFailing ? "fail" : "ok",
+    !sc ? "Uploads are not scanned. Set NYAYA_CLAMAV or NYAYA_SCAN_COMMAND." : scanFailing ? `The scanner is failing (${scan.stats.lastError}); uploads are refused until it works.` : `Every upload is scanned (${sc.kind === "clamav" ? "ClamAV" : "scan command"}); ${scan.stats.scanned} scanned and ${scan.stats.blocked} blocked since the server started.`);
   add("SC-5", "Availability", "Request rate limit", "ok", `${RATE_LIMIT} API requests a minute per address.`);
   for (const [ref, control, detail] of ORGANISATIONAL) add(ref, "Agency", control, "agency", detail);
   const alerts = store.all("audit").filter((e) => e.action === "security.alert" && (e.caseId === "system" || e.caseId === `office:${officeId}`)).slice(-20).reverse()

@@ -123,21 +123,23 @@ export function passwordProblem(pw, who = null) {
 
 const tokenHash = (t) => crypto.createHash("sha256").update(t).digest("hex");
 
-function parseCookies(header = "") {
+export function parseCookies(header = "") {
   const safe = (v) => { try { return decodeURIComponent(v); } catch { return v; } }; // a malformed cookie is ignored, not a crash
   return Object.fromEntries(header.split(";").map((p) => p.trim().split("=")).filter(([k]) => k).map(([k, ...v]) => [k, safe(v.join("="))]));
 }
 
-export function publicUser(u) {
+export function publicUser(u, session = null) {
   if (!u) return null;
   const office = store.get("offices", u.officeId);
-  return { id: u.id, username: u.username, name: u.name, role: u.role, admin: !!u.admin, officeId: u.officeId, office: office ? { id: office.id, name: office.name, demo: !!office.demo, settings: office.settings } : null, mustChangePassword: !!u.mustChangePassword, mfaEnabled: !!u.mfaEnabled, mfaRequired: mfa.requiredFor(office), mfaRecoveryLeft: u.mfaEnabled ? (u.mfaRecovery ?? []).length : null, gate: gateFor(u) };
+  return { id: u.id, username: u.username, name: u.name, role: u.role, admin: !!u.admin, officeId: u.officeId, office: office ? { id: office.id, name: office.name, demo: !!office.demo, settings: office.settings } : null, mustChangePassword: !!u.mustChangePassword, mfaEnabled: !!u.mfaEnabled, mfaRequired: mfa.requiredFor(office), mfaRecoveryLeft: u.mfaEnabled ? (u.mfaRecovery ?? []).length : null, gate: gateFor(u, session), signedInWith: session?.method ?? null, ssoLinked: !!u.ssoSubject };
 }
 
-export function startSession(res, user, req) {
+// extra: { method: "sso", twoStep: "provider" } when the identity provider
+// did the multi-factor check.
+export function startSession(res, user, req, extra = {}) {
   const token = crypto.randomBytes(32).toString("base64url");
   const now = Date.now();
-  store.insert("sessions", { id: tokenHash(token), userId: user.id, createdAt: new Date(now).toISOString(), expiresAt: now + ABSOLUTE_MS, lastSeen: now, ip: req.ip, agent: String(req.get("user-agent") ?? "").slice(0, 200) });
+  store.insert("sessions", { id: tokenHash(token), userId: user.id, createdAt: new Date(now).toISOString(), expiresAt: now + ABSOLUTE_MS, lastSeen: now, ip: req.ip, agent: String(req.get("user-agent") ?? "").slice(0, 200), method: extra.method ?? "password", twoStep: extra.twoStep ?? null });
   // Behind a TLS-terminating proxy set NYAYA_TRUST_PROXY so req.secure is
   // right; NYAYA_SECURE_COOKIES=1 forces Secure cookies regardless.
   const secure = req.secure || process.env.NYAYA_SECURE_COOKIES === "1";
@@ -181,7 +183,7 @@ function userFromRequest(req) {
   if (!u || !u.active) return null;
   // Record activity at most once a minute.
   if (now - s.lastSeen > 60e3) store.update("sessions", s.id, { lastSeen: now });
-  return u;
+  return { user: u, session: s };
 }
 
 // Wrong passwords, lockout and the audit entry for each attempt.
@@ -202,6 +204,13 @@ export function attemptLogin(username, password) {
   if (u.lockedUntil && Date.now() < u.lockedUntil) {
     store.audit(office, { name: u.name, role: u.role }, "auth.failed", u.id, { reason: "account locked" });
     return { error: `Too many failed attempts. Try again after ${new Date(u.lockedUntil).toLocaleTimeString()} or ask an administrator.` };
+  }
+  // An office that signs in with SSO only: passwords work for administrators
+  // alone (with two-step sign-in), as the way in if the provider is down.
+  if (!u.admin && store.get("offices", u.officeId)?.settings?.ssoOnly) {
+    checkPassword(password, DUMMY_HASH_OF());
+    store.audit(office, { name: u.name, role: u.role }, "auth.failed", u.id, { reason: "password sign-in is off (single sign-on only)" });
+    return { error: "Your office signs in with single sign-on. Use the single sign-on button." };
   }
   if (!checkPassword(password, u.passwordHash)) return recordFailure(u, "wrong password");
   if (needsRehash(u.passwordHash)) store.update("users", u.id, { passwordHash: hashPassword(password) });
@@ -237,17 +246,21 @@ export function finishLogin(u, method) {
 
 // What a signed-in person must do before using anything else: replace a
 // temporary password, then set up two-step sign-in if the office requires it.
-export function gateFor(u) {
+export function gateFor(u, session = null) {
   if (!u) return null;
-  if (u.mustChangePassword) return "password";
-  if (!u.mfaEnabled && mfa.requiredFor(store.get("offices", u.officeId))) return "mfa";
+  // A single sign-on session never used the Nyaya password.
+  if (u.mustChangePassword && session?.method !== "sso") return "password";
+  // Multi-factor done at the identity provider counts.
+  if (!u.mfaEnabled && session?.twoStep !== "provider" && mfa.requiredFor(store.get("offices", u.officeId))) return "mfa";
   return null;
 }
 
 // Express middleware: attaches req.user and runs the rest of the request
 // with it, so access checks deeper down can see who is asking.
 export function sessionMiddleware(req, res, next) {
-  req.user = userFromRequest(req);
+  const found = userFromRequest(req);
+  req.user = found?.user ?? null;
+  req.authSession = found?.session ?? null;
   als.run({ user: req.user, method: req.method }, next);
 }
 
