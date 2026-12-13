@@ -2,18 +2,21 @@
 //
 // - Passwords are stored as scrypt hashes with a per-user salt.
 // - A session is a random token in an HttpOnly, SameSite=Strict cookie; only
-//   its SHA-256 is stored. Sessions end after 12 hours, or 2 hours idle.
+//   its SHA-256 is stored. Sessions end after 12 hours, or 30 minutes idle
+//   (CJIS Security Policy session lock; NYAYA_IDLE_MINUTES can shorten it).
 // - Five wrong passwords lock the account for 15 minutes.
 // - Every request runs with its user in AsyncLocalStorage, so record lookups
 //   (need() in index.js) can refuse anything outside the user's office or
 //   cases without every route repeating the check.
 import crypto from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
+import fs from "node:fs";
 import * as store from "./store.js";
 
 export const COOKIE = "nyaya_session";
 const ABSOLUTE_MS = 12 * 3600e3;
-const IDLE_MS = 2 * 3600e3;
+const IDLE_MINUTES = Math.min(30, Math.max(5, Number(process.env.NYAYA_IDLE_MINUTES) || 30));
+export const IDLE_MS = IDLE_MINUTES * 60e3;
 const MAX_FAILS = 5;
 const LOCK_MS = 15 * 60e3;
 export const MIN_PASSWORD = 12;
@@ -40,15 +43,55 @@ export function checkPassword(pw, stored) {
   return want.length === got.length && crypto.timingSafeEqual(got, want);
 }
 
-export function passwordProblem(pw) {
-  if (String(pw ?? "").length < MIN_PASSWORD) return `Use at least ${MIN_PASSWORD} characters.`;
+// Password rules follow NIST SP 800-63B (which the CJIS Security Policy
+// adopts): a minimum length, no composition rules or forced expiry, and a
+// check against passwords that are common, predictable or about the person.
+// NYAYA_PASSWORD_BLOCKLIST can name a file of further banned passwords (one
+// per line), such as a breached-password list.
+export const MAX_PASSWORD = 256;
+const COMMON = new Set(["password1234", "password12345", "password123456", "passwordpassword", "123456789012", "1234567890123", "12345678901234", "qwertyuiopas", "qwerty123456", "1q2w3e4r5t6y", "1qaz2wsx3edc", "iloveyou1234", "welcome12345", "welcome123456", "letmein12345", "changeme1234", "changeme12345", "administrator", "abcdefghijkl", "abc123abc123", "password123!", "p@ssword1234", "p@ssw0rd1234", "passw0rd1234", "trustno11234", "starwars1234", "football1234", "baseball1234", "monkey123456", "dragon123456", "sunshine1234", "princess1234", "superman1234", "qwertyqwerty", "asdfghjkl123", "zaq12wsxcde3"]);
+const WEAK_WORDS = /^(password|passw0rd|p@ssw0rd|p@ssword|welcome|letmein|qwerty|admin|administrator|changeme|iloveyou|sunshine|monkey|dragon|football|baseball|secret|summer|winter|spring|autumn|fall|nyaya|justice|court|prosecutor|attorney|lawyer|police|sheriff|county|district|office)+$/;
+let extraBlocklist = null;
+function blocklist() {
+  if (extraBlocklist) return extraBlocklist;
+  extraBlocklist = new Set();
+  const f = process.env.NYAYA_PASSWORD_BLOCKLIST;
+  if (f) {
+    try {
+      for (const line of fs.readFileSync(f, "utf8").split(/\r?\n/)) if (line.trim()) extraBlocklist.add(line.trim().toLowerCase());
+    } catch (e) {
+      console.error(`NYAYA_PASSWORD_BLOCKLIST could not be read: ${e.message}`);
+    }
+  }
+  return extraBlocklist;
+}
+
+// `who` (optional): { username, name } of the account, so its password
+// cannot simply be the username or name.
+export function passwordProblem(pw, who = null) {
+  const s = String(pw ?? "");
+  if (s.length < MIN_PASSWORD) return `Use at least ${MIN_PASSWORD} characters.`;
+  if (s.length > MAX_PASSWORD) return `Use at most ${MAX_PASSWORD} characters.`;
+  const low = s.toLowerCase();
+  if (COMMON.has(low) || blocklist().has(low)) return "That password is too common. Choose a longer phrase that is not a well-known password.";
+  if (new Set(low).size < 5) return "That password repeats too few characters. Choose something less predictable.";
+  // A common word (allowing @ for a, 0 for o and so on) with only digits or
+  // symbols before or after it.
+  const core = low.replace(/^[^a-z@$]+/, "").replace(/[^a-z]+$/, "").replace(/@/g, "a").replace(/0/g, "o").replace(/\$/g, "s").replace(/1/g, "i").replace(/3/g, "e");
+  if (/^[a-z]+$/.test(core) && WEAK_WORDS.test(core)) return "That password is a common word with numbers or symbols added. Choose a longer phrase.";
+  if (/^(0123456789|1234567890|abcdefghij|qwertyuiop)/.test(low)) return "That password is a keyboard or number sequence. Choose something less predictable.";
+  for (const part of [who?.username, ...(String(who?.name ?? "").split(/[\s.]+/))]) {
+    const p = String(part ?? "").toLowerCase();
+    if (p.length >= 3 && low.includes(p)) return "Do not use your username or name in your password.";
+  }
   return null;
 }
 
 const tokenHash = (t) => crypto.createHash("sha256").update(t).digest("hex");
 
 function parseCookies(header = "") {
-  return Object.fromEntries(header.split(";").map((p) => p.trim().split("=")).filter(([k]) => k).map(([k, ...v]) => [k, decodeURIComponent(v.join("="))]));
+  const safe = (v) => { try { return decodeURIComponent(v); } catch { return v; } }; // a malformed cookie is ignored, not a crash
+  return Object.fromEntries(header.split(";").map((p) => p.trim().split("=")).filter(([k]) => k).map(([k, ...v]) => [k, safe(v.join("="))]));
 }
 
 export function publicUser(u) {
@@ -61,7 +104,9 @@ export function startSession(res, user, req) {
   const token = crypto.randomBytes(32).toString("base64url");
   const now = Date.now();
   store.insert("sessions", { id: tokenHash(token), userId: user.id, createdAt: new Date(now).toISOString(), expiresAt: now + ABSOLUTE_MS, lastSeen: now, ip: req.ip, agent: String(req.get("user-agent") ?? "").slice(0, 200) });
-  const secure = req.secure || req.get("x-forwarded-proto") === "https";
+  // Behind a TLS-terminating proxy set NYAYA_TRUST_PROXY so req.secure is
+  // right; NYAYA_SECURE_COOKIES=1 forces Secure cookies regardless.
+  const secure = req.secure || process.env.NYAYA_SECURE_COOKIES === "1";
   res.cookie(COOKIE, token, { httpOnly: true, sameSite: "strict", secure, path: "/", maxAge: ABSOLUTE_MS });
 }
 

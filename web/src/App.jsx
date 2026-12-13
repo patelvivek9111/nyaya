@@ -263,6 +263,8 @@ export default function App() {
 
   const loadCases = useCallback(() => run(async () => setCases(await api.get("/api/cases"))), []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (me) loadCases(); }, [me, loadCases, route.caseId]);
+  // Full status (Claude, transcription) is only given to a signed-in user.
+  useEffect(() => { if (me) api.get("/api/status").then(setStatus).catch(() => {}); }, [me?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const signOut = async () => {
     await api.post("/api/auth/logout").catch(() => {});

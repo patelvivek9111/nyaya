@@ -1065,3 +1065,7 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: none; }
 .working-bar i { display: block; height: 100%; background: var(--brass); transition: width .3s; }
 .draft-sentences { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; color: var(--muted); }
 .draft-sentences li::before { content: "· "; }
+
+/* System use notification on the sign-in card */
+.signin-notice { font-size: 12px; line-height: 1.5; color: var(--ink-2, var(--muted)); background: var(--paper-2, rgba(0,0,0,.03)); border: 1px solid var(--line, rgba(0,0,0,.1)); border-radius: 8px; padding: 10px 12px; margin: 4px 0 0; }
+
