@@ -128,7 +128,7 @@ function auditRows(dir) {
     const body = Buffer.concat([c.update(Buffer.from(JSON.stringify(obj))), c.final()]);
     return Buffer.concat([Buffer.from("NYENC1"), iv, c.getAuthTag(), body]);
   };
-  const rows = db.prepare("SELECT n, data FROM records WHERE collection = 'audit' ORDER BY n").all().map((r) => ({ n: r.n, e: open(r.data) }));
+  const rows = db.prepare("SELECT n, data FROM records WHERE collection = 'audit' ORDER BY n").all().map((r) => ({ n: r.n, e: open(r.data) })).sort((a, b) => a.e.seq - b.e.seq); // log order
   return {
     rows,
     write: (r) => db.prepare("UPDATE records SET data = ? WHERE n = ?").run(seal(r.e), r.n),

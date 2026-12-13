@@ -6,7 +6,7 @@ import {
 import { api, setCurrentUser } from "./api.js";
 import { AccountMenu, ChangePassword, SignIn } from "./Account.jsx";
 import Admin from "./views/Admin.jsx";
-import { AiBadge, CaseCtx, ErrorNote, useAction, useTheme } from "./ui.jsx";
+import { AiBadge, Avatar, CaseCtx, ErrorNote, Modal, useAction, useTheme } from "./ui.jsx";
 import SourceDrawer from "./SourceDrawer.jsx";
 import Home, { NewCase } from "./views/Home.jsx";
 import Overview from "./views/Overview.jsx";
@@ -66,7 +66,7 @@ const NAV = [
 ];
 const ALL_TABS = NAV.flatMap((g) => g.items);
 const VIEWS = { overview: Overview, evidence: Evidence, ask: Ask, assertions: Ledger, timeline: Timeline, board: Board, tables: Tables, issues: Issues, contradictions: Contradictions, disclosures: Disclosures, challenge: Challenge, audit: Audit, drafts: Drafts, incoming: Incoming, library: OfficeLibrary };
-const FULL_BLEED = new Set(["board", "timeline", "tables"]);
+const FULL_BLEED = new Set(["board", "timeline", "tables", "ask"]);
 const tabLabel = (t, mode) => (typeof t.label === "function" ? t.label(mode) : t.label);
 
 function SideFoot({ me, onSignOut, onPassword, status, theme, toggleTheme }) {
@@ -138,7 +138,7 @@ function CaseShell({ caseId, tab, status, foot }) {
 
   const c = ctx?.c;
   const counts = ctx ? {
-    evidence: ctx.sources.filter((s) => !["processed", "duplicate"].includes(s.status)).length,
+    evidence: ctx.sources.filter((s) => !["processed", "duplicate", "retracted"].includes(s.status)).length,
     assertions: ctx.assertions.filter((a) => a.status === "unreviewed" || a.status === "flagged").length,
     contradictions: ctx.contradictions.filter((x) => x.disposition === "open").length,
     disclosures: ctx.disclosures.filter((d) => d.status === "pending_review" || d.status === "needs_supervisor").length,
@@ -250,7 +250,7 @@ export default function App() {
   const [me, setMe] = useState(undefined); // undefined: checking; null: signed out
   const [pw, setPw] = useState(false);
   const [theme, toggleTheme] = useTheme();
-  const { error, run } = useAction();
+  const { error, setError, run } = useAction();
 
   const signedIn = (u) => { setCurrentUser(u); setMe(u); };
   useEffect(() => {

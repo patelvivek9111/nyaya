@@ -142,7 +142,17 @@ export function sessionMiddleware(req, res, next) {
 // SameSite cookie.
 export function csrfGuard(req, res, next) {
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
-  if (req.get("x-requested-with") !== "nyaya") return res.status(403).json({ error: "Missing request header." });
+  // Either header proves the request came from Nyaya's own pages (a
+  // cross-site form cannot add custom headers).
+  if (req.get("x-requested-with") !== "nyaya" && !req.get("x-nyaya-csrf")) return res.status(403).json({ error: "Missing request header." });
+  // Belt and braces: a browser says when a request comes from another site.
+  if (req.get("sec-fetch-site") === "cross-site") return res.status(403).json({ error: "Cross-site request refused." });
+  const origin = req.get("origin");
+  if (origin) {
+    let host = null;
+    try { host = new URL(origin).host; } catch { /* malformed */ }
+    if (host !== req.get("host")) return res.status(403).json({ error: "Cross-site request refused." });
+  }
   next();
 }
 
