@@ -239,7 +239,7 @@ function Composer({ value, onChange, onSend, busy, ai, big }) {
       <textarea ref={ref} rows={big ? 2 : 1} value={value} placeholder={big ? "Ask a question about the record…" : "Ask a follow-up…"} onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && value.trim() && !busy) { e.preventDefault(); onSend(value.trim()); } }} />
       <div className="composer-foot">
-        <span className="muted small">{ctx.status?.aiFor?.questions ? `Claude · ${ai.model}` : "Offline: returns matching passages verbatim"}</span>
+        <span className="muted small">{ai?.mode === "claude" ? `Claude · ${ai.model}` : "Offline: returns matching passages verbatim"}</span>
         <span className="ml-auto faint tiny">Enter to send · Shift+Enter for a new line</span>
         <button className="btn primary send" disabled={busy || !value.trim()} onClick={() => onSend(value.trim())} aria-label="Send"><ArrowUp /></button>
       </div>
@@ -261,7 +261,8 @@ export default function Ask() {
   const { busy, error, setError, run } = useAction();
   const tracked = useTracked("chat");
   const endRef = useRef(null);
-  const ai = ctx.status?.ai;
+  // Claude may be switched off for questions (NYAYA_CLAUDE_FEATURES).
+  const ai = ctx.status?.aiFor?.questions ? ctx.status.ai : { ...ctx.status?.ai, mode: "offline" };
 
   // The first time a case's chat list loads, reopen the chat this browser was
   // last in, or else the most recent one, so earlier chats never look lost.
