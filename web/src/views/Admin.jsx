@@ -7,10 +7,10 @@ import { api, getIdentity, setCurrentUser } from "../api.js";
 import { ErrorNote, Modal, Notice, PageHead, Pill, Seg, fmtDate, useAction } from "../ui.jsx";
 
 function UserForm({ user, onClose, onSaved }) {
-  const [f, setF] = useState(user ? { name: user.name, role: user.role, admin: user.admin, password: "" } : { username: "", name: "", role: "", admin: false, password: "" });
+  const [f, setF] = useState(user ? { name: user.name, role: user.role, admin: user.admin, password: "", ssoId: user.ssoId ?? "" } : { username: "", name: "", role: "", admin: false, password: "", ssoId: "" });
   const { busy, error, run } = useAction();
   const save = () => run(async () => {
-    if (user) await api.patch(`/api/admin/users/${user.id}`, { name: f.name, role: f.role, admin: f.admin, ...(f.password ? { password: f.password } : {}) });
+    if (user) await api.patch(`/api/admin/users/${user.id}`, { name: f.name, role: f.role, admin: f.admin, ssoId: f.ssoId.trim() || null, ...(f.password ? { password: f.password } : {}) });
     else await api.post("/api/admin/users", f);
     await onSaved();
     onClose();
@@ -24,6 +24,8 @@ function UserForm({ user, onClose, onSaved }) {
       </div>
       <p className="small muted">The role decides who can record attorney decisions (disclosure, final drafts, template approval) and who can review drafts. Roles containing attorney, DDA, prosecutor, counsel, partner, associate or supervising count as attorney roles.</p>
       <label className="row small"><input type="checkbox" checked={f.admin} onChange={(e) => setF({ ...f, admin: e.target.checked })} />Office administrator (manages accounts, settings and retention, and can open every case in the office)</label>
+      <label className="field">Single sign-on identity (optional)<input value={f.ssoId} onChange={(e) => setF({ ...f, ssoId: e.target.value })} placeholder="e.g. jsmith@agency.gov" /></label>
+      <p className="small muted">Their sign-in name at your identity provider, usually their work email. Leave empty to use the username.{user?.ssoLinked ? " Linked to their identity-provider account; changing this unlinks it." : ""}</p>
       <label className="field">{user ? "New temporary password (leave empty to keep)" : "Temporary password"}<input type="password" autoComplete="new-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} placeholder="At least 12 characters" /></label>
       <p className="small muted">They must choose their own password the first time they sign in{user ? "; resetting also signs them out everywhere" : ""}. Give it to them in person or by phone, not in the same message as their username.</p>
       <ErrorNote error={error} />
@@ -63,7 +65,7 @@ function Users() {
                 {u.locked && <Pill tone="bad">Locked</Pill>}
                 {u.mustChangePassword && <Pill tone="warn">Temporary password</Pill>}
               </td>
-              <td>{u.mfaEnabled ? <Pill tone="ok">On</Pill> : <Pill tone={me.mfaRequired ? "warn" : "muted"}>{me.mfaRequired ? "Not set up" : "Off"}</Pill>}</td>
+              <td>{u.ssoLinked && <Pill tone="info" title="Signs in with single sign-on">SSO</Pill>} {u.mfaEnabled ? <Pill tone="ok">On</Pill> : <Pill tone={me.mfaRequired ? "warn" : "muted"}>{me.mfaRequired ? "Not set up" : "Off"}</Pill>}</td>
               <td className="small">{u.lastLoginAt ? fmtDate(u.lastLoginAt) : <span className="muted">Never</span>}</td>
               <td className="row" style={{ gap: 4, justifyContent: "flex-end" }}>
                 {u.locked && <button className="btn xs" disabled={busy} onClick={() => patch(u, { unlock: true })}>Unlock</button>}
@@ -82,8 +84,10 @@ function Users() {
 
 function Settings({ onChanged }) {
   const office = getIdentity().office;
-  const [f, setF] = useState({ name: office?.name ?? "", requireDraftApproval: !!office?.settings?.requireDraftApproval, requireMfa: !!getIdentity().mfaRequired, outsideServices: office?.settings?.outsideServices !== false, closedCaseYears: office?.settings?.retention?.closedCaseYears ?? 7 });
+  const [f, setF] = useState({ name: office?.name ?? "", requireDraftApproval: !!office?.settings?.requireDraftApproval, requireMfa: !!getIdentity().mfaRequired, ssoOnly: !!office?.settings?.ssoOnly, outsideServices: office?.settings?.outsideServices !== false, closedCaseYears: office?.settings?.retention?.closedCaseYears ?? 7 });
   const [ok, setOk] = useState(false);
+  const [ssoName, setSsoName] = useState(null);
+  useEffect(() => { api.get("/api/status").then((s) => setSsoName(s.sso?.name ?? null)).catch(() => {}); }, []);
   const { busy, error, run } = useAction();
   const save = () => run(async () => { await api.patch("/api/admin/office", f); setCurrentUser(await api.get("/api/auth/me")); setOk(true); onChanged?.(); });
   return (
@@ -93,6 +97,10 @@ function Settings({ onChanged }) {
         Drafts need approval before they are final: a supervisor or another attorney approves the exact revision, and any later edit needs approving again.</label>
       <label className="row small" style={{ margin: "12px 0" }}><input type="checkbox" checked={f.requireMfa} onChange={(e) => { setF({ ...f, requireMfa: e.target.checked }); setOk(false); }} />
         Everyone must use two-step sign-in (a code from an authenticator app as well as the password). People who have not set it up are asked to at their next request. Required for criminal justice information under the CJIS Security Policy.</label>
+      {(ssoName || f.ssoOnly) && (
+        <label className="row small" style={{ margin: "12px 0" }}><input type="checkbox" checked={f.ssoOnly} onChange={(e) => { setF({ ...f, ssoOnly: e.target.checked }); setOk(false); }} />
+          Sign in with {ssoName ?? "single sign-on"} only. Passwords stop working for everyone except administrators, who keep password and two-step sign-in as the way in if the identity provider is down.</label>
+      )}
       <label className="row small" style={{ margin: "12px 0" }}><input type="checkbox" checked={f.outsideServices} onChange={(e) => { setF({ ...f, outsideServices: e.target.checked }); setOk(false); }} />
         Allow outside AI and transcription services (Claude, hosted transcription). Case text is sent to the provider. For criminal justice information, only with a CJIS Security Addendum in place. Self-hosted transcription on your own network is not affected.</label>
       <label className="field">Keep closed cases for (years)<input type="number" min={1} max={100} value={f.closedCaseYears} onChange={(e) => { setF({ ...f, closedCaseYears: e.target.value }); setOk(false); }} /></label>

@@ -1079,3 +1079,8 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: none; }
 .recovery-codes { columns: 2; margin: 8px 0 12px; padding-left: 22px; font-size: 14px; }
 .recovery-codes li { margin: 2px 0; }
 .gate-card { max-width: 460px; }
+
+/* Single sign-on */
+.or-line { display: flex; align-items: center; gap: 10px; margin: 4px 0; }
+.or-line::before, .or-line::after { content: ""; flex: 1; border-top: 1px solid var(--line, rgba(0,0,0,.12)); }
+.sso-btn { justify-content: center; text-decoration: none; }

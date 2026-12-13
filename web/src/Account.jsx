@@ -5,6 +5,18 @@ import { KeyRound, LogOut, Settings, ShieldCheck } from "lucide-react";
 import { api } from "./api.js";
 import { Avatar, ErrorNote, Modal, Notice, useAction } from "./ui.jsx";
 
+const SSO_TICKET = "(single sign-on)";
+const SSO_ERRORS = {
+  "no-account": "Your identity provider signed you in, but there is no active Nyaya account for you. Ask your office administrator.",
+  "no-identity": "Your identity provider did not say who you are (no username or email). Ask your administrator to check the single sign-on setup.",
+  ambiguous: "More than one Nyaya account matches your identity. Ask your office administrator.",
+  "linked-elsewhere": "This Nyaya account is linked to a different identity-provider account. Ask your office administrator.",
+  locked: "Your account is locked after too many failed attempts. Try again later or ask an administrator.",
+  provider: "Your identity provider did not complete the sign-in.",
+  unavailable: "Single sign-on is not available right now. Try again in a few minutes.",
+  failed: "Single sign-on failed. Start again; if it keeps failing, tell your administrator.",
+};
+
 export function SignIn({ onSignedIn }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -14,10 +26,17 @@ export function SignIn({ onSignedIn }) {
   const [recovery, setRecovery] = useState(false);
   const { busy, error, setError, run } = useAction();
   const [notice, setNotice] = useState("");
+  const [sso, setSso] = useState(null);
   useEffect(() => {
     api.get("/api/auth/demo").then(setDemo).catch(() => {});
-    api.get("/api/status").then((s) => setNotice(s.notice ?? "")).catch(() => {});
-  }, []);
+    api.get("/api/status").then((s) => { setNotice(s.notice ?? ""); setSso(s.sso ?? null); }).catch(() => {});
+    // Back from the identity provider: a code to enter, or what went wrong.
+    const q = new URLSearchParams(window.location.search);
+    if (q.get("sso") === "code") setTicket(SSO_TICKET);
+    const err = q.get("sso_error");
+    if (err) setError(SSO_ERRORS[err] ?? SSO_ERRORS.failed);
+    if (q.has("sso") || q.has("sso_error")) window.history.replaceState(null, "", window.location.pathname + window.location.hash);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const submit = (e) => {
     e.preventDefault();
     run(async () => {
@@ -34,7 +53,8 @@ export function SignIn({ onSignedIn }) {
   const submitCode = (e) => {
     e.preventDefault();
     run(async () => {
-      const res = await fetch("/api/auth/mfa", { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "nyaya" }, body: JSON.stringify({ ticket, code }) });
+      // After single sign-on the server holds the ticket in a cookie.
+      const res = await fetch("/api/auth/mfa", { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "nyaya" }, body: JSON.stringify(ticket === SSO_TICKET ? { code } : { ticket, code }) });
       const body = await res.json();
       if (res.ok) return onSignedIn(body);
       if (body.restart) { setTicket(null); setCode(""); setRecovery(false); }
@@ -78,6 +98,12 @@ export function SignIn({ onSignedIn }) {
           {notice && <p className="signin-notice" role="note"><strong>Notice.</strong> {notice}</p>}
           <ErrorNote error={error} />
           <button className="btn primary" disabled={busy || !username || !password}>{busy ? "Signing in…" : "Sign in"}</button>
+          {sso && (
+            <>
+              <div className="or-line small muted"><span>or</span></div>
+              <a className="btn sso-btn" href="/api/auth/sso/start">Sign in with {sso.name}</a>
+            </>
+          )}
           <p className="small muted">Accounts are created by your office administrator. Five wrong passwords or codes lock an account for 15 minutes. You are signed out after 30 minutes without activity.</p>
         </form>
       )}

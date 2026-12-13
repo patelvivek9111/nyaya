@@ -19,6 +19,8 @@ import { search } from "./search.js";
 import * as auth from "./auth.js";
 import * as mfa from "./mfa.js";
 import * as compliance from "./compliance.js";
+import * as scan from "./scan.js";
+import * as sso from "./sso.js";
 import https from "node:https";
 import http from "node:http";
 import { bootstrapUsers, ensureTenancy } from "./seed.js";
@@ -103,7 +105,7 @@ app.use((req, res, next) => {
 app.use(auth.sessionMiddleware);
 app.use("/api", auth.csrfGuard);
 // Everything under /api needs a signed-in user, except status and sign-in.
-const OPEN = new Set(["/status", "/auth/login", "/auth/mfa", "/auth/demo"]);
+const OPEN = new Set(["/status", "/auth/login", "/auth/mfa", "/auth/demo", "/auth/sso/start", "/auth/sso/callback"]);
 app.use("/api", (req, res, next) => {
   if (OPEN.has(req.path) || req.user) return next();
   res.status(401).json({ error: "Sign in first." });
@@ -112,13 +114,41 @@ app.use("/api", (req, res, next) => {
 // two-step sign-in is set up, a session reaches only these.
 const GATE_OPEN = new Set(["/status", "/auth/me", "/auth/logout", "/auth/password", "/auth/mfa/setup", "/auth/mfa/enable"]);
 app.use("/api", (req, res, next) => {
-  const gate = req.user ? auth.gateFor(req.user) : null;
+  const gate = req.user ? auth.gateFor(req.user, req.authSession) : null;
   if (!gate || GATE_OPEN.has(req.path)) return next();
   res.status(403).json({ error: gate === "password" ? "Choose your own password first." : "Set up two-step sign-in first.", gate });
 });
 const MAX_FILE = 50 * 1024 * 1024;
 const MAX_REQUEST = 200 * 1024 * 1024;
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE, files: 50 } });
+const parseUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE, files: 50 } });
+// Every uploaded file is scanned for viruses before any handler sees it
+// (server/scan.js). A threat refuses the whole upload; so does a scanner that
+// cannot be reached (fail closed). Without a configured scanner this passes.
+async function scanUploads(req, res, next) {
+  const files = [...(req.files ?? []), ...(req.file ? [req.file] : [])];
+  if (!files.length || !scan.scanner()) return next();
+  for (const f of files) {
+    let r;
+    try {
+      r = await scan.scanBuffer(readUpload(f), f.originalname);
+    } catch (err) {
+      console.error("virus scan failed:", err.message);
+      return res.status(503).json({ error: `Uploads are paused because ${err.message}. Try again later, or tell your administrator.` });
+    }
+    if (!r.clean) {
+      const name = String(f.originalname ?? "file").slice(0, 120);
+      store.audit(officeLog(), actor(req), "upload.blocked", name, { threat: r.threat, size: f.size, path: req.path });
+      compliance.alert(officeLog(), "Malware blocked", `${req.user?.name ?? "Someone"} uploaded "${name}"; the virus scanner found ${r.threat}. It was not stored.`, { threat: r.threat });
+      return res.status(422).json({ error: `"${name}" was not uploaded: the virus scanner found ${r.threat}. Nothing in this upload was stored.` });
+    }
+    f.scanned = true;
+  }
+  next();
+}
+const upload = {
+  array: (...a) => [parseUpload.array(...a), scanUploads],
+  single: (...a) => [parseUpload.single(...a), scanUploads],
+};
 // A request over MAX_REQUEST is refused before any of it is read.
 const sizeGuard = (req, res, next) => (Number(req.get("content-length")) > MAX_REQUEST ? res.status(413).json({ error: "Upload too large (200 MB per request)." }) : next());
 const readUpload = (f) => f.buffer ?? fs.readFileSync(f.path);
@@ -216,8 +246,8 @@ function metered(caseId, feature, who, fn, spend = null) {
 const SIGNIN_NOTICE = process.env.NYAYA_SIGNIN_NOTICE || "This is a restricted system for authorized users only. All activity is monitored, recorded and subject to audit. Unauthorized access, use or disclosure of information in this system is prohibited and may result in criminal, civil or administrative penalties. By signing in, you acknowledge and consent to these conditions.";
 // Before sign-in only the notice is shown; configuration details need a session.
 app.get("/api/status", (req, res) => res.json(req.user
-  ? { ai: { ...ai.aiStatus(), only: process.env.NYAYA_CLAUDE_FEATURES || null }, aiFor: ai.aiFor(), transcription: transcribeStatus(), version: "0.1.0", notice: SIGNIN_NOTICE, idleMinutes: auth.IDLE_MS / 60e3 }
-  : { notice: SIGNIN_NOTICE, ai: { mode: "offline" } }));
+  ? { ai: { ...ai.aiStatus(), only: process.env.NYAYA_CLAUDE_FEATURES || null }, aiFor: ai.aiFor(), transcription: transcribeStatus(), version: "0.1.0", notice: SIGNIN_NOTICE, idleMinutes: auth.IDLE_MS / 60e3, sso: sso.config() ? { name: sso.config().name } : null }
+  : { notice: SIGNIN_NOTICE, ai: { mode: "offline" }, sso: sso.config() ? { name: sso.config().name } : null }));
 
 app.get("/api/cases", (req, res) => {
   res.json(
@@ -437,9 +467,17 @@ app.post("/api/auth/login", wrap((req, res) => {
 
 // The second step: an authenticator code, or one of the recovery codes.
 app.post("/api/auth/mfa", wrap((req, res) => {
-  const { ticket, code } = req.body ?? {};
+  const { code } = req.body ?? {};
+  // After single sign-on the ticket is in a short-lived cookie instead.
+  const fromCookie = auth.parseCookies(req.get("cookie"))[SSO_MFA_COOKIE];
+  const ticket = typeof req.body?.ticket === "string" ? req.body.ticket : fromCookie;
+  const ssoTwoStep = !req.body?.ticket && !!fromCookie;
   const t = typeof ticket === "string" ? mfa.peekTicket(ticket) : null;
-  const restart = (error) => { if (typeof ticket === "string") mfa.endTicket(ticket); return res.status(401).json({ error, restart: true }); };
+  const restart = (error) => {
+    if (typeof ticket === "string") mfa.endTicket(ticket);
+    if (ssoTwoStep) res.clearCookie(SSO_MFA_COOKIE, { path: "/api/auth/mfa" });
+    return res.status(401).json({ error, restart: true });
+  };
   if (!t) return restart("This sign-in has expired. Enter your password again.");
   const u = store.get("users", t.userId);
   if (!u || !u.active || !u.mfaEnabled) return restart("This sign-in has expired. Enter your password again.");
@@ -461,13 +499,16 @@ app.post("/api/auth/mfa", wrap((req, res) => {
   if (!method) {
     mfa.failTicket(ticket);
     const r = auth.recordFailure(u, "wrong two-step code");
-    return res.status(401).json({ error: r.error, restart: !mfa.peekTicket(ticket) });
+    const gone = !mfa.peekTicket(ticket);
+    if (gone && ssoTwoStep) res.clearCookie(SSO_MFA_COOKIE, { path: "/api/auth/mfa" });
+    return res.status(401).json({ error: r.error, restart: gone });
   }
   mfa.endTicket(ticket);
+  if (ssoTwoStep) res.clearCookie(SSO_MFA_COOKIE, { path: "/api/auth/mfa" });
   store.update("users", u.id, patch);
   auth.finishLogin(u, method);
   if (method === "recovery code") store.audit(`office:${u.officeId}`, { name: u.name, role: u.role }, "auth.recovery_code_used", u.id, { left: patch.mfaRecovery.length });
-  auth.startSession(res, u, req);
+  auth.startSession(res, u, req, ssoTwoStep ? { method: "sso" } : {});
   res.json(auth.publicUser(u));
 }));
 
@@ -530,13 +571,91 @@ app.post("/api/auth/mfa/disable", wrap((req, res) => {
   res.json(auth.publicUser(u));
 }));
 
-app.post("/api/auth/logout", wrap((req, res) => {
+app.post("/api/auth/logout", wrap(async (req, res) => {
   store.audit(officeLog(), actor(req), "auth.signed_out", req.user.id, {});
+  const wasSso = req.authSession?.method === "sso";
   auth.endSession(req, res);
-  res.json({ ok: true });
+  // Also sign out at the identity provider, where it supports that.
+  const ssoLogout = wasSso && sso.config() ? await sso.logoutUrl(process.env.NYAYA_OIDC_POST_LOGOUT_URI || null) : null;
+  res.json({ ok: true, ssoLogout });
 }));
 
-app.get("/api/auth/me", wrap((req, res) => res.json(auth.publicUser(req.user))));
+// ---------------------------------------------------------------------------
+// Single sign-on (server/sso.js)
+
+const SSO_STATE_COOKIE = "nyaya_sso";
+const SSO_MFA_COOKIE = "nyaya_sso_mfa";
+const secureCookie = (req) => req.secure || process.env.NYAYA_SECURE_COOKIES === "1";
+// Fixed messages only: nothing from the provider is reflected into the page.
+const ssoFail = (res, reason) => res.redirect(303, `/?sso_error=${encodeURIComponent(reason)}`);
+
+app.get("/api/auth/sso/start", wrap(async (req, res) => {
+  const c = sso.config();
+  if (!c) return res.status(404).json({ error: "Single sign-on is not set up." });
+  const redirectUri = c.redirectUri ?? `${req.protocol}://${req.get("host")}/api/auth/sso/callback`;
+  let r;
+  try { r = await sso.begin(redirectUri); } catch (err) { console.error("SSO start failed:", err.message); return ssoFail(res, "unavailable"); }
+  // Lax: this cookie must come back on the provider's redirect to the callback.
+  res.cookie(SSO_STATE_COOKIE, r.state, { httpOnly: true, sameSite: "lax", secure: secureCookie(req), path: "/api/auth/sso", maxAge: 10 * 60e3 });
+  res.redirect(302, r.url);
+}));
+
+app.get("/api/auth/sso/callback", wrap(async (req, res) => {
+  const c = sso.config();
+  if (!c) return res.status(404).json({ error: "Single sign-on is not set up." });
+  const cookieState = auth.parseCookies(req.get("cookie"))[SSO_STATE_COOKIE];
+  res.clearCookie(SSO_STATE_COOKIE, { path: "/api/auth/sso" });
+  const sys = { name: "single sign-on", role: "sign-in" };
+  if (req.query.error) {
+    store.audit("office:unknown", sys, "auth.failed", "unknown", { reason: `single sign-on: provider returned ${String(req.query.error).slice(0, 60)}` });
+    return ssoFail(res, "provider");
+  }
+  let result;
+  try {
+    result = await sso.finish({ state: req.query.state, code: req.query.code, cookieState });
+  } catch (err) {
+    store.audit("office:unknown", sys, "auth.failed", "unknown", { reason: `single sign-on: ${err.message}`.slice(0, 300) });
+    return ssoFail(res, "failed");
+  }
+  const { claims } = result;
+  const candidates = store.all("users").filter((u) => !c.office || u.officeId === c.office);
+  const m = sso.matchUser(claims, candidates);
+  const who = String(claims.preferred_username ?? claims.email ?? claims.sub).slice(0, 120);
+  if (m.error) {
+    store.audit("office:unknown", { name: who, role: "sign-in" }, "auth.failed", "unknown", { reason: `single sign-on: ${m.error}` });
+    return ssoFail(res, m.error);
+  }
+  const u = m.user;
+  const scope = `office:${u.officeId}`;
+  if (!u.active) {
+    store.audit(scope, { name: u.name, role: u.role }, "auth.failed", u.id, { reason: "single sign-on: account disabled" });
+    return ssoFail(res, "no-account");
+  }
+  if (auth.isLocked(u)) {
+    store.audit(scope, { name: u.name, role: u.role }, "auth.failed", u.id, { reason: "single sign-on: account locked" });
+    return ssoFail(res, "locked");
+  }
+  if (m.link) {
+    store.update("users", u.id, { ssoSubject: m.subject });
+    store.audit(scope, { name: u.name, role: u.role }, "auth.sso_linked", u.id, { identity: who });
+  }
+  if (result.mfa) {
+    auth.finishLogin(u, "identity provider");
+    auth.startSession(res, u, req, { method: "sso", twoStep: "provider" });
+    return res.redirect(303, "/");
+  }
+  // The provider did not do multi-factor: Nyaya's own code, if set up.
+  if (u.mfaEnabled) {
+    store.audit(scope, { name: u.name, role: u.role }, "auth.password_ok", u.id, { via: "single sign-on", next: "two-step code" });
+    res.cookie(SSO_MFA_COOKIE, mfa.issueTicket(u.id), { httpOnly: true, sameSite: "strict", secure: secureCookie(req), path: "/api/auth/mfa", maxAge: 5 * 60e3 });
+    return res.redirect(303, "/?sso=code");
+  }
+  auth.finishLogin(u, null);
+  auth.startSession(res, u, req, { method: "sso" });
+  res.redirect(303, "/");
+}));
+
+app.get("/api/auth/me", wrap((req, res) => res.json(auth.publicUser(req.user, req.authSession))));
 
 // Demo accounts are listed on the sign-in page only while demo offices exist.
 app.get("/api/auth/demo", wrap((req, res) => {
@@ -561,7 +680,7 @@ app.post("/api/auth/password", wrap((req, res) => {
 // ---------------------------------------------------------------------------
 // Office administration
 
-const userRow = (u) => ({ id: u.id, username: u.username, name: u.name, role: u.role, admin: !!u.admin, active: u.active, mustChangePassword: !!u.mustChangePassword, mfaEnabled: !!u.mfaEnabled, lastLoginAt: u.lastLoginAt ?? null, locked: !!(u.lockedUntil && Date.now() < u.lockedUntil), createdAt: u.createdAt });
+const userRow = (u) => ({ id: u.id, username: u.username, name: u.name, role: u.role, admin: !!u.admin, active: u.active, mustChangePassword: !!u.mustChangePassword, mfaEnabled: !!u.mfaEnabled, ssoId: u.ssoId ?? null, ssoLinked: !!u.ssoSubject, lastLoginAt: u.lastLoginAt ?? null, locked: !!(u.lockedUntil && Date.now() < u.lockedUntil), createdAt: u.createdAt });
 
 // Names and roles of the office's active users, for choosing case members.
 app.get("/api/office/users", wrap((req, res) => {
@@ -573,6 +692,16 @@ app.get("/api/admin/users", wrap((req, res) => {
   res.json(store.all("users", { officeId: req.user.officeId }).map(userRow));
 }));
 
+// The identity a person has at the organisation's identity provider (usually
+// their work email), matched at their first single sign-on.
+function cleanSsoId(v) {
+  if (v == null || v === "") return null;
+  const s = String(v).trim().toLowerCase();
+  if (s.length > 200 || /\s/.test(s)) throw bad("Single sign-on identity: one value without spaces, e.g. a work email address.");
+  if (store.all("users").some((u) => u.ssoId === s)) throw bad("Another account already has that single sign-on identity.");
+  return s;
+}
+
 app.post("/api/admin/users", wrap((req, res) => {
   requireAdmin(req);
   const username = String(req.body.username ?? "").trim().toLowerCase();
@@ -583,7 +712,8 @@ app.post("/api/admin/users", wrap((req, res) => {
   if (store.all("users").some((u) => u.username === username)) throw bad("That username is taken.");
   const problem = auth.passwordProblem(req.body.password, { username, name });
   if (problem) throw bad(`Temporary password: ${problem}`);
-  const u = store.insert("users", { officeId: req.user.officeId, username, name, role, admin: !!req.body.admin, active: true, passwordHash: auth.hashPassword(req.body.password), mustChangePassword: true, createdAt: new Date().toISOString(), createdBy: req.user.name });
+  const ssoId = cleanSsoId(req.body.ssoId);
+  const u = store.insert("users", { officeId: req.user.officeId, username, name, role, admin: !!req.body.admin, active: true, passwordHash: auth.hashPassword(req.body.password), mustChangePassword: true, createdAt: new Date().toISOString(), createdBy: req.user.name, ...(ssoId ? { ssoId } : {}) });
   store.audit(officeLog(), actor(req), "user.created", u.id, { username, name, role, admin: u.admin });
   res.json(userRow(u));
 }));
@@ -595,6 +725,9 @@ app.patch("/api/admin/users/:id", wrap((req, res) => {
   for (const k of ["name", "role"]) if (req.body[k] != null) patch[k] = String(req.body[k]).trim().slice(0, 80) || u[k];
   if (req.body.admin != null) patch.admin = !!req.body.admin;
   if (req.body.active != null) patch.active = !!req.body.active;
+  // A new identity, or unlinking, means the next single sign-on links afresh.
+  if (req.body.ssoId !== undefined && (req.body.ssoId || null) !== (u.ssoId ?? null)) Object.assign(patch, { ssoId: cleanSsoId(req.body.ssoId), ssoSubject: null });
+  if (req.body.unlinkSso) patch.ssoSubject = null;
   if (req.body.unlock) {
     Object.assign(patch, { lockedUntil: null, failedLogins: 0 });
     throttle.delete(u.username.toLowerCase());
@@ -612,9 +745,11 @@ app.patch("/api/admin/users/:id", wrap((req, res) => {
   const admins = store.all("users", { officeId: u.officeId }).filter((x) => x.admin && x.active && x.id !== u.id);
   if ((patch.admin === false || patch.active === false) && u.admin && !admins.length) throw bad("The office needs at least one active administrator.");
   if (u.id === req.user.id && patch.active === false) throw bad("You cannot disable your own account.");
-  const before = Object.fromEntries(Object.keys(patch).filter((k) => !["passwordHash", "lockedUntil", "failedLogins", "mfaSecret", "mfaRecovery", "mfaLastStep", "mfaPending"].includes(k)).map((k) => [k, u[k]]));
+  const before = Object.fromEntries(Object.keys(patch).filter((k) => !["passwordHash", "lockedUntil", "failedLogins", "mfaSecret", "mfaRecovery", "mfaLastStep", "mfaPending", "ssoSubject"].includes(k)).map((k) => [k, u[k]]));
+  const unlinked = patch.ssoSubject === null && !!u.ssoSubject;
+  if (unlinked) before.ssoLinked = true;
   store.update("users", u.id, patch);
-  if (patch.active === false || patch.passwordHash || req.body.resetMfa) { auth.endAllSessions(u.id); mfa.endTicketsFor(u.id); }
+  if (patch.active === false || patch.passwordHash || req.body.resetMfa || unlinked) { auth.endAllSessions(u.id); mfa.endTicketsFor(u.id); }
   const after = Object.fromEntries(Object.keys(before).map((k) => [k, u[k]]));
   store.audit(officeLog(), actor(req), "user.updated", u.id, { username: u.username, before, after, ...(patch.passwordHash ? { passwordReset: true } : {}), ...(req.body.unlock ? { unlocked: true } : {}), ...(req.body.resetMfa ? { twoStepReset: true } : {}) });
   res.json(userRow(u));
@@ -687,6 +822,10 @@ app.patch("/api/admin/office", wrap((req, res) => {
   const s = { ...o.settings, retention: { ...o.settings?.retention } };
   if (req.body.requireDraftApproval != null) s.requireDraftApproval = !!req.body.requireDraftApproval;
   if (req.body.outsideServices != null) s.outsideServices = !!req.body.outsideServices;
+  if (req.body.ssoOnly != null) {
+    if (req.body.ssoOnly && !sso.config()) throw bad("Single sign-on is not set up on this server (NYAYA_OIDC_ISSUER and NYAYA_OIDC_CLIENT_ID).");
+    s.ssoOnly = !!req.body.ssoOnly;
+  }
   if (req.body.requireMfa != null) {
     if (!req.body.requireMfa && mfa.forcedByServer()) throw bad("This server requires two-step sign-in for everyone (NYAYA_REQUIRE_MFA).");
     s.requireMfa = !!req.body.requireMfa;
