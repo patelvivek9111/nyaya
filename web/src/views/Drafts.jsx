@@ -593,7 +593,7 @@ function DocxPreview({ url, title, onDownload, onClose }) {
       try {
         const [{ renderAsync }, blob] = await Promise.all([import("docx-preview"), api.blob(url)]);
         if (!live || !box.current) return;
-        box.current.innerHTML = "";
+        box.current.replaceChildren();
         await renderAsync(blob, box.current, undefined, { className: "docx", inWrapper: true, renderHeaders: true, renderFooters: true, renderFootnotes: true, renderEndnotes: true, breakPages: true, ignoreLastRenderedPageBreak: true, useBase64URL: true });
         if (live) setState({ loading: false, error: null });
       } catch (e) {

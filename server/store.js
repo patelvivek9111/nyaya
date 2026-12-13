@@ -29,12 +29,14 @@ const COLLECTIONS = [
   "offices", "users", "sessions",
   "cases", "sources", "passages", "assertions", "events", "issues", "contradictions", "disclosures",
   "audit", "qa", "tables", "documents", "revisions", "office_templates", "precedents", "incoming",
+  "threads", "messages", "ledger",
 ];
 
 const PREFIX = {
   offices: "OFF", users: "USR", sessions: "SES",
   cases: "CASE", sources: "SRC", passages: "P", assertions: "AS", events: "EV", issues: "ISS", contradictions: "CX", disclosures: "DQ",
   audit: "AU", qa: "QA", tables: "RT", documents: "DOC", revisions: "REV", office_templates: "TPL", precedents: "PRE", incoming: "IN",
+  threads: "TH", messages: "MSG", ledger: "LG",
 };
 
 let db = null; // { collection: [records] } in memory
@@ -163,6 +165,10 @@ export function load() {
     db[row.collection].push(rec);
     written.set(keyOf(row.collection, row.id), JSON.stringify(rec));
   }
+  // The log's order is its sequence numbers (sealDemoLog can renumber rows
+  // after they were first written). Entries from before the chain keep their
+  // stored order.
+  if (db.audit?.length && db.audit.every((e) => e.seq)) db.audit.sort((a, b) => a.seq - b.seq);
   if (fresh && fs.existsSync(LEGACY_JSON)) migrateJson();
   encryptLegacyFiles();
   sealUnchained();
@@ -191,6 +197,7 @@ export function reset() {
   db = empty();
   written.clear();
   meta = {};
+  freshLog = true;
   save();
 }
 
@@ -318,6 +325,23 @@ function chain(e) {
   e.seq = prev ? prev.seq + 1 : 1;
   e.prevHash = prev?.hash ?? GENESIS;
   e.hash = entryHash(e, e.prevHash);
+}
+
+// Demo setup only: right after reset(), the seeded cases write back-dated
+// history (and adjust its timestamps). Once that is done the whole freshly
+// built log is put in time order and fingerprinted once. Refused for a log
+// that did not start from reset() in this process.
+let freshLog = false;
+export function sealDemoLog() {
+  if (!freshLog) throw new Error("sealDemoLog is only for a log built right after reset().");
+  db.audit.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  for (const e of db.audit) {
+    delete e.hash;
+    e.detail = JSON.parse(JSON.stringify(e.detail ?? {}));
+  }
+  for (const e of db.audit) chain(e);
+  freshLog = false;
+  save();
 }
 
 // Entries written before the chain existed are sealed once, in order.

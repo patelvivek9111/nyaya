@@ -61,6 +61,27 @@ function reply(task, record) {
   throw new Error(`unexpected task: ${task.slice(0, 60)}`);
 }
 
+// Replies like the Messages API: a single JSON message, or (when the request
+// asks to stream) the same message as server-sent events.
+function sendClaude(res, body, data) {
+  const text = JSON.stringify(data);
+  const msg = { id: "msg_mock", type: "message", role: "assistant", model: body.model, content: [{ type: "text", text }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } };
+  if (!body.stream) {
+    res.writeHead(200, { "content-type": "application/json", "request-id": "req_mock" });
+    res.end(JSON.stringify(msg));
+    return;
+  }
+  res.writeHead(200, { "content-type": "text/event-stream", "request-id": "req_mock" });
+  const ev = (type, d) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...d })}\n\n`);
+  ev("message_start", { message: { ...msg, content: [], stop_reason: null, usage: { input_tokens: 10, output_tokens: 0 } } });
+  ev("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+  for (let i = 0; i < text.length; i += 400) ev("content_block_delta", { index: 0, delta: { type: "text_delta", text: text.slice(i, i + 400) } });
+  ev("content_block_stop", { index: 0 });
+  ev("message_delta", { delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 10 } });
+  ev("message_stop", {});
+  res.end();
+}
+
 before(async () => {
   mock = http.createServer((req, res) => {
     let raw = "";
@@ -78,21 +99,21 @@ before(async () => {
       if (first && (first.type === "image" || first.type === "document")) {
         requests.push({ url: req.url, body });
         const data = { pages: [{ page: 1, text: "PROPERTY RECEIPT\n\nItem 1: silver Dell laptop [handwritten: serial on lid]\n\nReceived by [signature] [illegible]", illegible: 1 }, { page: 2, text: "[no text]", illegible: 0 }], notes: "Handwritten annotations on page 1." };
-        res.writeHead(200, { "content-type": "application/json", "request-id": "req_mock" });
-        res.end(JSON.stringify({ id: "msg_mock", type: "message", role: "assistant", model: body.model, content: [{ type: "text", text: JSON.stringify(data) }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } }));
+        sendClaude(res, body, data);
+
         return;
       }
       requests.push({ url: req.url, body });
       const [record, task] = body.messages[0].content.map((c) => c.text);
       const data = reply(task, record);
-      res.writeHead(200, { "content-type": "application/json", "request-id": "req_mock" });
-      res.end(JSON.stringify({ id: "msg_mock", type: "message", role: "assistant", model: body.model, content: [{ type: "text", text: JSON.stringify(data) }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } }));
+      sendClaude(res, body, data);
+
     });
   });
   await new Promise((r) => mock.listen(0, r));
   mockPort = mock.address().port;
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "nyaya-claude-"));
-  const env = { ...process.env, PORT: String(PORT), NYAYA_DATA_DIR: dataDir, ANTHROPIC_API_KEY: "test-key", ANTHROPIC_BASE_URL: `http://127.0.0.1:${mockPort}`, NYAYA_TRANSCRIBE_URL: `http://127.0.0.1:${mockPort}/v1/audio/transcriptions`, NYAYA_TRANSCRIBE_KEY: "tx-key" };
+  const env = { ...process.env, PORT: String(PORT), NYAYA_DATA_DIR: dataDir, ANTHROPIC_API_KEY: "test-key", ANTHROPIC_BASE_URL: `http://127.0.0.1:${mockPort}`, NYAYA_TRANSCRIBE_URL: `http://127.0.0.1:${mockPort}/v1/audio/transcriptions`, NYAYA_TRANSCRIBE_KEY: "tx-key", NYAYA_CLAUDE_FEATURES: "" };
   delete env.NYAYA_OFFLINE;
   server = spawn(process.execPath, ["server/index.js"], { env, stdio: ["ignore", "pipe", "pipe"] });
   await new Promise((resolve, reject) => {

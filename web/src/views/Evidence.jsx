@@ -1,7 +1,7 @@
 import React, { useRef, useState } from "react";
 import { AudioLines, Check, FileText, ScanText, Sparkles, Upload as UploadIcon } from "lucide-react";
 import { api } from "../api.js";
-import { ErrorNote, Modal, Notice, PageHead, Pill, Seg, SourceIcon, fmtDate, label, useAction, useCase } from "../ui.jsx";
+import { ErrorNote, Modal, Notice, PageHead, Pill, Seg, SourceIcon, Working, costNote, fmtDate, label, useAction, useCase, useTracked } from "../ui.jsx";
 
 // Where a source's text came from when it was not in the file itself.
 export function textFromLabel(tf) {
@@ -139,6 +139,7 @@ export default function Evidence() {
   const [filter, setFilter] = useState("all");
   const { busy, error, run } = useAction();
   const [analyzing, setAnalyzing] = useState(null);
+  const tracked = useTracked("analyze");
   const [msg, setMsg] = useState(null);
   const processed = ctx.sources.filter((s) => s.status === "processed").length;
   const [manual, setManual] = useState(null);
@@ -165,8 +166,8 @@ export default function Evidence() {
     setAnalyzing(s.id);
     setMsg(null);
     try {
-      const r = await api.post(`/api/sources/${s.id}/analyze`);
-      setMsg(`${s.name}: ${r.assertions} assertion and ${r.events} event candidates added for review (${r.mode === "claude" ? `Claude · ${r.model}` : "offline heuristic"}).`);
+      const r = await tracked.post(`/api/sources/${s.id}/analyze`);
+      setMsg(`${s.name}: ${r.assertions} assertion and ${r.events} event candidates added for review (${r.mode === "claude" ? `Claude · ${r.model}` : "offline heuristic"}).${costNote(r.cost)}`);
       await ctx.reload();
     } finally {
       setAnalyzing(null);
@@ -181,6 +182,7 @@ export default function Evidence() {
           <div className="toolbar">
             <Seg value={filter} onChange={setFilter} options={[["all", "All", ctx.sources.length], ["processed", "Processed", processed], ["problems", "Needs attention", ctx.sources.length - processed]]} />
           </div>
+          <Working tracked={tracked} idleLabel="Extracting facts and events" />
           {msg && <div className="ok-note">{msg} <a href={`#/case/${ctx.c.id}/assertions`}>Review in ledger →</a></div>}
           <ErrorNote error={error} />
           <div className="table-card">
