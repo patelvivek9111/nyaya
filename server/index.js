@@ -60,8 +60,28 @@ for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => { store.flush(); 
 const app = express();
 app.disable("x-powered-by");
 app.use(express.json({ limit: "2mb" }));
+// Behind a TLS-terminating proxy, NYAYA_TRUST_PROXY (e.g. "1" or "loopback")
+// lets req.secure and req.ip reflect the proxy's X-Forwarded-* headers.
+if (process.env.NYAYA_TRUST_PROXY) app.set("trust proxy", /^\d+$/.test(process.env.NYAYA_TRUST_PROXY) ? Number(process.env.NYAYA_TRUST_PROXY) : process.env.NYAYA_TRUST_PROXY);
+
+// Browser hardening. Everything the app loads (scripts, styles, fonts) is
+// served from its own origin (the build inlines small fonts as data: URLs);
+// Word previews add inline styles and blob images. Case data is never cached by the browser or a proxy.
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+// Files people uploaded or exported: never run as a page, even if opened directly.
+const SANDBOX = "default-src 'none'; sandbox; frame-ancestors 'none'";
 app.use((req, res, next) => {
-  res.set({ "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer" });
+  res.set({
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": CSP,
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()",
+  });
+  if (req.secure) res.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  if (req.path.startsWith("/api/")) res.set({ "Cache-Control": "no-store", Pragma: "no-cache" });
   next();
 });
 app.use(auth.sessionMiddleware);
@@ -166,7 +186,14 @@ function metered(caseId, feature, who, fn, spend = null) {
 }
 
 // ---------------------------------------------------------------------------
-app.get("/api/status", (req, res) => res.json({ ai: { ...ai.aiStatus(), only: process.env.NYAYA_CLAUDE_FEATURES || null }, aiFor: ai.aiFor(), transcription: transcribeStatus(), version: "0.1.0" }));
+// System use notification shown before sign-in (CJIS Security Policy
+// "system use notification"; NIST SP 800-53 AC-8). An agency can replace
+// the wording with its approved text in NYAYA_SIGNIN_NOTICE.
+const SIGNIN_NOTICE = process.env.NYAYA_SIGNIN_NOTICE || "This is a restricted system for authorized users only. All activity is monitored, recorded and subject to audit. Unauthorized access, use or disclosure of information in this system is prohibited and may result in criminal, civil or administrative penalties. By signing in, you acknowledge and consent to these conditions.";
+// Before sign-in only the notice is shown; configuration details need a session.
+app.get("/api/status", (req, res) => res.json(req.user
+  ? { ai: { ...ai.aiStatus(), only: process.env.NYAYA_CLAUDE_FEATURES || null }, aiFor: ai.aiFor(), transcription: transcribeStatus(), version: "0.1.0", notice: SIGNIN_NOTICE, idleMinutes: auth.IDLE_MS / 60e3 }
+  : { notice: SIGNIN_NOTICE, ai: { mode: "offline" } }));
 
 app.get("/api/cases", (req, res) => {
   res.json(
@@ -399,7 +426,7 @@ app.get("/api/auth/demo", wrap((req, res) => {
 app.post("/api/auth/password", wrap((req, res) => {
   const { current: cur, next } = req.body ?? {};
   if (!auth.checkPassword(cur, req.user.passwordHash)) throw bad("Your current password is wrong.");
-  const problem = auth.passwordProblem(next);
+  const problem = auth.passwordProblem(next, req.user);
   if (problem) throw bad(problem);
   if (cur === next) throw bad("Choose a password different from the current one.");
   store.update("users", req.user.id, { passwordHash: auth.hashPassword(next), mustChangePassword: false, passwordChangedAt: new Date().toISOString() });
@@ -433,7 +460,7 @@ app.post("/api/admin/users", wrap((req, res) => {
   if (!/^[a-z0-9._-]{3,40}$/.test(username)) throw bad("Username: 3 to 40 letters, numbers, dots, dashes or underscores.");
   if (!name || !role) throw bad("Name and role are required.");
   if (store.all("users").some((u) => u.username === username)) throw bad("That username is taken.");
-  const problem = auth.passwordProblem(req.body.password);
+  const problem = auth.passwordProblem(req.body.password, { username, name });
   if (problem) throw bad(`Temporary password: ${problem}`);
   const u = store.insert("users", { officeId: req.user.officeId, username, name, role, admin: !!req.body.admin, active: true, passwordHash: auth.hashPassword(req.body.password), mustChangePassword: true, createdAt: new Date().toISOString(), createdBy: req.user.name });
   store.audit(officeLog(), actor(req), "user.created", u.id, { username, name, role, admin: u.admin });
@@ -452,7 +479,7 @@ app.patch("/api/admin/users/:id", wrap((req, res) => {
     throttle.delete(u.username.toLowerCase());
   }
   if (req.body.password != null) {
-    const problem = auth.passwordProblem(req.body.password);
+    const problem = auth.passwordProblem(req.body.password, u);
     if (problem) throw bad(`Temporary password: ${problem}`);
     Object.assign(patch, { passwordHash: auth.hashPassword(req.body.password), mustChangePassword: true, lockedUntil: null, failedLogins: 0 });
   }
@@ -713,7 +740,7 @@ app.post("/api/cases/:id/sources", sizeGuard, upload.array("files"), wrap(async 
 app.get("/api/sources/:id/original", wrap((req, res) => {
   const s = need("sources", req.params.id);
   store.audit(s.caseId, actor(req), "source.original_viewed", s.id, { name: s.name });
-  res.attachment(s.name).type(path.extname(s.name) || "application/octet-stream").send(store.readFile(s.storedAs));
+  res.set("Content-Security-Policy", SANDBOX).attachment(s.name).type(path.extname(s.name) || "application/octet-stream").send(store.readFile(s.storedAs));
 }));
 
 // Getting text for scans, photos and recordings. Each sends the original to
@@ -1940,7 +1967,7 @@ app.get("/api/documents/:id/export.docx", wrap(async (req, res) => {
   // A preview shows the file inside Nyaya; only a download is an export.
   if (req.query.preview !== "1") store.audit(d.caseId, who, "export.docx", d.id, { revision: n, status: d.status, ...check.summary });
   const safe = `${rec.case.caseNumber || rec.case.id}-${revision.title}`.replace(/[^\w.-]+/g, "-").replace(/-+/g, "-").slice(0, 100);
-  res.type("application/vnd.openxmlformats-officedocument.wordprocessingml.document").attachment(`${safe}-rev${n}.docx`).send(buf);
+  res.set("Content-Security-Policy", SANDBOX).type("application/vnd.openxmlformats-officedocument.wordprocessingml.document").attachment(`${safe}-rev${n}.docx`).send(buf);
 }));
 
 app.get("/api/cases/:id/passages/search", wrap((req, res) => {
@@ -1959,7 +1986,8 @@ app.get("/api/cases/:id/export/report", wrap((req, res) => {
   const c = need("cases", req.params.id);
   const bundle = { case: c, ...caseData(c.id), assertions: live("assertions", c.id), events: live("events", c.id), issues: store.all("issues", { caseId: c.id }), contradictions: live("contradictions", c.id), disclosures: store.all("disclosures", { caseId: c.id }) };
   store.audit(c.id, actor(req), "export.report", c.id, {});
-  res.type("html").send(renderReport(bundle));
+  // The report is a standalone page built from case text: styles only, no scripts.
+  res.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-modals allow-popups allow-popups-to-escape-sandbox").type("html").send(renderReport(bundle));
 }));
 
 app.get("/api/cases/:id/export/:kind.csv", wrap((req, res) => {
@@ -1984,7 +2012,7 @@ app.get("/api/cases/:id/export/:kind.csv", wrap((req, res) => {
       })];
   } else throw Object.assign(new Error("Unknown export"), { status: 404 });
   store.audit(c.id, actor(req), `export.${req.params.kind}`, c.id, {});
-  res.type("text/csv").attachment(`${c.caseNumber || c.id}-${req.params.kind}.csv`).send(toCsv(rows));
+  res.set("Content-Security-Policy", SANDBOX).type("text/csv").attachment(`${c.caseNumber || c.id}-${req.params.kind}.csv`).send(toCsv(rows));
 }));
 
 // Demo reset. Administrators only, with an explicit confirmation. The

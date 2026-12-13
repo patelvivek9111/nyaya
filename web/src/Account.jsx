@@ -9,7 +9,11 @@ export function SignIn({ onSignedIn }) {
   const [password, setPassword] = useState("");
   const [demo, setDemo] = useState(null);
   const { busy, error, run } = useAction();
-  useEffect(() => { api.get("/api/auth/demo").then(setDemo).catch(() => {}); }, []);
+  const [notice, setNotice] = useState("");
+  useEffect(() => {
+    api.get("/api/auth/demo").then(setDemo).catch(() => {});
+    api.get("/api/status").then((s) => setNotice(s.notice ?? "")).catch(() => {});
+  }, []);
   const submit = (e) => {
     e.preventDefault();
     run(async () => onSignedIn(await api.post("/api/auth/login", { username, password })));
@@ -21,9 +25,10 @@ export function SignIn({ onSignedIn }) {
         <h1>Sign in</h1>
         <label className="field">Username<input autoFocus autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} /></label>
         <label className="field">Password<input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+        {notice && <p className="signin-notice" role="note"><strong>Notice.</strong> {notice}</p>}
         <ErrorNote error={error} />
         <button className="btn primary" disabled={busy || !username || !password}>{busy ? "Signing in…" : "Sign in"}</button>
-        <p className="small muted">Accounts are created by your office administrator. Five wrong passwords lock an account for 15 minutes.</p>
+        <p className="small muted">Accounts are created by your office administrator. Five wrong passwords lock an account for 15 minutes. You are signed out after 30 minutes without activity.</p>
       </form>
       {demo && (
         <div className="signin-demo">
