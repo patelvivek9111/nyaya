@@ -51,7 +51,7 @@ function Users() {
       </div>
       <ErrorNote error={error} />
       <div className="table-card"><table className="table">
-        <thead><tr><th>Person</th><th>Username</th><th>Access</th><th>Last sign-in</th><th /></tr></thead>
+        <thead><tr><th>Person</th><th>Username</th><th>Access</th><th>Two-step</th><th>Last sign-in</th><th /></tr></thead>
         <tbody>
           {(users ?? []).map((u) => (
             <tr key={u.id} className={u.active ? "" : "muted"}>
@@ -63,9 +63,11 @@ function Users() {
                 {u.locked && <Pill tone="bad">Locked</Pill>}
                 {u.mustChangePassword && <Pill tone="warn">Temporary password</Pill>}
               </td>
+              <td>{u.mfaEnabled ? <Pill tone="ok">On</Pill> : <Pill tone={me.mfaRequired ? "warn" : "muted"}>{me.mfaRequired ? "Not set up" : "Off"}</Pill>}</td>
               <td className="small">{u.lastLoginAt ? fmtDate(u.lastLoginAt) : <span className="muted">Never</span>}</td>
               <td className="row" style={{ gap: 4, justifyContent: "flex-end" }}>
                 {u.locked && <button className="btn xs" disabled={busy} onClick={() => patch(u, { unlock: true })}>Unlock</button>}
+                {u.mfaEnabled && u.id !== me.id && <button className="btn xs" disabled={busy} title="For a lost or replaced phone" onClick={() => { if (window.confirm(`Reset two-step sign-in for ${u.name}? They are signed out and set it up again with their phone at next sign-in. Only do this after confirming who is asking.`)) patch(u, { resetMfa: true }); }}>Reset two-step</button>}
                 <button className="btn xs" onClick={() => setEdit(u)}><UserCog />Edit</button>
                 {u.id !== me.id && <button className="btn xs ghost" disabled={busy} onClick={() => { if (u.active ? window.confirm(`Disable ${u.name}? They are signed out at once and cannot sign in.`) : true) patch(u, { active: !u.active }); }}>{u.active ? "Disable" : "Enable"}</button>}
               </td>
@@ -80,7 +82,7 @@ function Users() {
 
 function Settings({ onChanged }) {
   const office = getIdentity().office;
-  const [f, setF] = useState({ name: office?.name ?? "", requireDraftApproval: !!office?.settings?.requireDraftApproval, closedCaseYears: office?.settings?.retention?.closedCaseYears ?? 7 });
+  const [f, setF] = useState({ name: office?.name ?? "", requireDraftApproval: !!office?.settings?.requireDraftApproval, requireMfa: !!getIdentity().mfaRequired, closedCaseYears: office?.settings?.retention?.closedCaseYears ?? 7 });
   const [ok, setOk] = useState(false);
   const { busy, error, run } = useAction();
   const save = () => run(async () => { await api.patch("/api/admin/office", f); setCurrentUser(await api.get("/api/auth/me")); setOk(true); onChanged?.(); });
@@ -89,6 +91,8 @@ function Settings({ onChanged }) {
       <label className="field">Office name<input value={f.name} onChange={(e) => { setF({ ...f, name: e.target.value }); setOk(false); }} /></label>
       <label className="row small" style={{ margin: "12px 0" }}><input type="checkbox" checked={f.requireDraftApproval} onChange={(e) => { setF({ ...f, requireDraftApproval: e.target.checked }); setOk(false); }} />
         Drafts need approval before they are final: a supervisor or another attorney approves the exact revision, and any later edit needs approving again.</label>
+      <label className="row small" style={{ margin: "12px 0" }}><input type="checkbox" checked={f.requireMfa} onChange={(e) => { setF({ ...f, requireMfa: e.target.checked }); setOk(false); }} />
+        Everyone must use two-step sign-in (a code from an authenticator app as well as the password). People who have not set it up are asked to at their next request. Required for criminal justice information under the CJIS Security Policy.</label>
       <label className="field">Keep closed cases for (years)<input type="number" min={1} max={100} value={f.closedCaseYears} onChange={(e) => { setF({ ...f, closedCaseYears: e.target.value }); setOk(false); }} /></label>
       <p className="small muted">Counted from the date a case's status is set to Closed (or Dismissed, Resolved, Settled). Agree this with your records officer and the rules that apply to you. Cases on legal hold are never due.</p>
       <ErrorNote error={error} />

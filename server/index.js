@@ -17,6 +17,7 @@ import * as drafts from "./drafts.js";
 import { layoutFor, renderDocx } from "./docx.js";
 import { search } from "./search.js";
 import * as auth from "./auth.js";
+import * as mfa from "./mfa.js";
 import { bootstrapUsers, ensureTenancy } from "./seed.js";
 import { CASE_CONTENT, removeDemoOffices } from "./offices.js";
 import * as actions from "./actions.js";
@@ -87,10 +88,18 @@ app.use((req, res, next) => {
 app.use(auth.sessionMiddleware);
 app.use("/api", auth.csrfGuard);
 // Everything under /api needs a signed-in user, except status and sign-in.
-const OPEN = new Set(["/status", "/auth/login", "/auth/demo"]);
+const OPEN = new Set(["/status", "/auth/login", "/auth/mfa", "/auth/demo"]);
 app.use("/api", (req, res, next) => {
   if (OPEN.has(req.path) || req.user) return next();
   res.status(401).json({ error: "Sign in first." });
+});
+// Until a temporary password is replaced and (where the office requires it)
+// two-step sign-in is set up, a session reaches only these.
+const GATE_OPEN = new Set(["/status", "/auth/me", "/auth/logout", "/auth/password", "/auth/mfa/setup", "/auth/mfa/enable"]);
+app.use("/api", (req, res, next) => {
+  const gate = req.user ? auth.gateFor(req.user) : null;
+  if (!gate || GATE_OPEN.has(req.path)) return next();
+  res.status(403).json({ error: gate === "password" ? "Choose your own password first." : "Set up two-step sign-in first.", gate });
 });
 const MAX_FILE = 50 * 1024 * 1024;
 const MAX_REQUEST = 200 * 1024 * 1024;
@@ -405,8 +414,105 @@ app.post("/api/auth/login", wrap((req, res) => {
     return res.status(401).json({ error: r.error });
   }
   throttle.delete(k);
+  // Two-step sign-in: no session yet, only a short-lived ticket for the code.
+  if (r.mfa) return res.json({ mfaRequired: true, ticket: mfa.issueTicket(r.user.id) });
   auth.startSession(res, r.user, req);
   res.json(auth.publicUser(r.user));
+}));
+
+// The second step: an authenticator code, or one of the recovery codes.
+app.post("/api/auth/mfa", wrap((req, res) => {
+  const { ticket, code } = req.body ?? {};
+  const t = typeof ticket === "string" ? mfa.peekTicket(ticket) : null;
+  const restart = (error) => { if (typeof ticket === "string") mfa.endTicket(ticket); return res.status(401).json({ error, restart: true }); };
+  if (!t) return restart("This sign-in has expired. Enter your password again.");
+  const u = store.get("users", t.userId);
+  if (!u || !u.active || !u.mfaEnabled) return restart("This sign-in has expired. Enter your password again.");
+  if (auth.isLocked(u)) return restart("Too many failed attempts. The account is locked for 15 minutes.");
+  let method = null;
+  const patch = {};
+  const step = mfa.verifyTotp(u.mfaSecret, code, u.mfaLastStep ?? null);
+  if (step !== null) {
+    method = "authenticator";
+    patch.mfaLastStep = step;
+  } else if (mfa.looksLikeRecovery(code)) {
+    const h = mfa.hashRecovery(code);
+    const list = u.mfaRecovery ?? [];
+    if (list.includes(h)) {
+      method = "recovery code";
+      patch.mfaRecovery = list.filter((x) => x !== h);
+    }
+  }
+  if (!method) {
+    mfa.failTicket(ticket);
+    const r = auth.recordFailure(u, "wrong two-step code");
+    return res.status(401).json({ error: r.error, restart: !mfa.peekTicket(ticket) });
+  }
+  mfa.endTicket(ticket);
+  store.update("users", u.id, patch);
+  auth.finishLogin(u, method);
+  if (method === "recovery code") store.audit(`office:${u.officeId}`, { name: u.name, role: u.role }, "auth.recovery_code_used", u.id, { left: patch.mfaRecovery.length });
+  auth.startSession(res, u, req);
+  res.json(auth.publicUser(u));
+}));
+
+// Setting up two-step sign-in for yourself.
+const MFA_ISSUER = process.env.NYAYA_MFA_ISSUER || "Nyaya";
+app.post("/api/auth/mfa/setup", wrap((req, res) => {
+  const u = req.user;
+  if (u.mfaEnabled) throw Object.assign(new Error("Two-step sign-in is already on. Turn it off first, or ask an administrator to reset it, to move it to a new phone."), { status: 409 });
+  const secret = mfa.newSecret();
+  store.update("users", u.id, { mfaPending: { secret, at: Date.now() } });
+  const uri = mfa.otpauthUri({ issuer: MFA_ISSUER, account: u.username, secret });
+  res.json({ secret: secret.match(/.{1,4}/g).join(" "), uri, qr: mfa.qrSvg(uri) });
+}));
+
+app.post("/api/auth/mfa/enable", wrap((req, res) => {
+  const u = req.user;
+  if (u.mfaEnabled) throw Object.assign(new Error("Two-step sign-in is already on."), { status: 409 });
+  const p = u.mfaPending;
+  if (!p || Date.now() - p.at > 15 * 60e3) throw bad("The setup expired. Start again to get a new code to scan.");
+  const step = mfa.verifyTotp(p.secret, req.body?.code, null);
+  if (step === null) throw bad("That code is not right. Check that your phone sets its time automatically, then enter the current code.");
+  const codes = mfa.newRecoveryCodes();
+  store.update("users", u.id, { mfaEnabled: true, mfaSecret: p.secret, mfaLastStep: step, mfaRecovery: codes.map(mfa.hashRecovery), mfaEnabledAt: new Date().toISOString(), mfaPending: null });
+  // Sessions that started without two-step sign-in end; this one continues.
+  auth.endOtherSessions(u.id, auth.sessionIdOf(req));
+  store.audit(officeLog(), actor(req), "auth.mfa_enabled", u.id, {});
+  res.json({ recoveryCodes: codes, me: auth.publicUser(u) });
+}));
+
+// A current code is needed to change two-step settings, so a session left
+// open on a shared computer cannot remove it. Wrong codes count toward lockout.
+function requireCurrentCode(req) {
+  const u = req.user;
+  const step = mfa.verifyTotp(u.mfaSecret, req.body?.code, u.mfaLastStep ?? null);
+  if (step === null) {
+    auth.recordFailure(u, "wrong two-step code");
+    if (auth.isLocked(u)) auth.endAllSessions(u.id);
+    throw bad("That code is not right. Enter the current code from your authenticator app.");
+  }
+  store.update("users", u.id, { mfaLastStep: step });
+}
+
+app.post("/api/auth/mfa/recovery-codes", wrap((req, res) => {
+  if (!req.user.mfaEnabled) throw bad("Two-step sign-in is not on.");
+  requireCurrentCode(req);
+  const codes = mfa.newRecoveryCodes();
+  store.update("users", req.user.id, { mfaRecovery: codes.map(mfa.hashRecovery) });
+  store.audit(officeLog(), actor(req), "auth.recovery_codes_replaced", req.user.id, {});
+  res.json({ recoveryCodes: codes });
+}));
+
+app.post("/api/auth/mfa/disable", wrap((req, res) => {
+  const u = req.user;
+  if (!u.mfaEnabled) throw bad("Two-step sign-in is not on.");
+  if (mfa.requiredFor(store.get("offices", u.officeId))) throw Object.assign(new Error("Your office requires two-step sign-in. To move it to a new phone, ask an administrator to reset it."), { status: 403 });
+  if (!auth.checkPassword(req.body?.password, u.passwordHash)) throw bad("Your password is wrong.");
+  requireCurrentCode(req);
+  store.update("users", u.id, { mfaEnabled: false, mfaSecret: null, mfaRecovery: [], mfaLastStep: null, mfaPending: null });
+  store.audit(officeLog(), actor(req), "auth.mfa_disabled", u.id, {});
+  res.json(auth.publicUser(u));
 }));
 
 app.post("/api/auth/logout", wrap((req, res) => {
@@ -430,9 +536,9 @@ app.post("/api/auth/password", wrap((req, res) => {
   if (problem) throw bad(problem);
   if (cur === next) throw bad("Choose a password different from the current one.");
   store.update("users", req.user.id, { passwordHash: auth.hashPassword(next), mustChangePassword: false, passwordChangedAt: new Date().toISOString() });
-  // Sign out other sessions; keep this one.
-  const keep = new Set(store.all("sessions", { userId: req.user.id }).filter((s) => Date.now() - s.lastSeen < 5000).map((s) => s.id));
-  store.remove("sessions", (s) => s.userId === req.user.id && !keep.has(s.id));
+  // Sign out every other session (and pending two-step sign-ins); keep this one.
+  auth.endOtherSessions(req.user.id, auth.sessionIdOf(req));
+  mfa.endTicketsFor(req.user.id);
   store.audit(officeLog(), actor(req), "auth.password_changed", req.user.id, {});
   res.json({ ok: true });
 }));
@@ -440,7 +546,7 @@ app.post("/api/auth/password", wrap((req, res) => {
 // ---------------------------------------------------------------------------
 // Office administration
 
-const userRow = (u) => ({ id: u.id, username: u.username, name: u.name, role: u.role, admin: !!u.admin, active: u.active, mustChangePassword: !!u.mustChangePassword, lastLoginAt: u.lastLoginAt ?? null, locked: !!(u.lockedUntil && Date.now() < u.lockedUntil), createdAt: u.createdAt });
+const userRow = (u) => ({ id: u.id, username: u.username, name: u.name, role: u.role, admin: !!u.admin, active: u.active, mustChangePassword: !!u.mustChangePassword, mfaEnabled: !!u.mfaEnabled, lastLoginAt: u.lastLoginAt ?? null, locked: !!(u.lockedUntil && Date.now() < u.lockedUntil), createdAt: u.createdAt });
 
 // Names and roles of the office's active users, for choosing case members.
 app.get("/api/office/users", wrap((req, res) => {
@@ -478,6 +584,11 @@ app.patch("/api/admin/users/:id", wrap((req, res) => {
     Object.assign(patch, { lockedUntil: null, failedLogins: 0 });
     throttle.delete(u.username.toLowerCase());
   }
+  // A lost phone: the person sets two-step sign-in up again at next sign-in.
+  if (req.body.resetMfa) {
+    if (u.id === req.user.id) throw bad("Use your own account menu to change your two-step sign-in.");
+    Object.assign(patch, { mfaEnabled: false, mfaSecret: null, mfaRecovery: [], mfaLastStep: null, mfaPending: null });
+  }
   if (req.body.password != null) {
     const problem = auth.passwordProblem(req.body.password, u);
     if (problem) throw bad(`Temporary password: ${problem}`);
@@ -486,11 +597,11 @@ app.patch("/api/admin/users/:id", wrap((req, res) => {
   const admins = store.all("users", { officeId: u.officeId }).filter((x) => x.admin && x.active && x.id !== u.id);
   if ((patch.admin === false || patch.active === false) && u.admin && !admins.length) throw bad("The office needs at least one active administrator.");
   if (u.id === req.user.id && patch.active === false) throw bad("You cannot disable your own account.");
-  const before = Object.fromEntries(Object.keys(patch).filter((k) => !["passwordHash", "lockedUntil", "failedLogins"].includes(k)).map((k) => [k, u[k]]));
+  const before = Object.fromEntries(Object.keys(patch).filter((k) => !["passwordHash", "lockedUntil", "failedLogins", "mfaSecret", "mfaRecovery", "mfaLastStep", "mfaPending"].includes(k)).map((k) => [k, u[k]]));
   store.update("users", u.id, patch);
-  if (patch.active === false || patch.passwordHash) auth.endAllSessions(u.id);
+  if (patch.active === false || patch.passwordHash || req.body.resetMfa) { auth.endAllSessions(u.id); mfa.endTicketsFor(u.id); }
   const after = Object.fromEntries(Object.keys(before).map((k) => [k, u[k]]));
-  store.audit(officeLog(), actor(req), "user.updated", u.id, { username: u.username, before, after, ...(patch.passwordHash ? { passwordReset: true } : {}), ...(req.body.unlock ? { unlocked: true } : {}) });
+  store.audit(officeLog(), actor(req), "user.updated", u.id, { username: u.username, before, after, ...(patch.passwordHash ? { passwordReset: true } : {}), ...(req.body.unlock ? { unlocked: true } : {}), ...(req.body.resetMfa ? { twoStepReset: true } : {}) });
   res.json(userRow(u));
 }));
 
@@ -560,6 +671,10 @@ app.patch("/api/admin/office", wrap((req, res) => {
   const before = JSON.parse(JSON.stringify(o.settings ?? {}));
   const s = { ...o.settings, retention: { ...o.settings?.retention } };
   if (req.body.requireDraftApproval != null) s.requireDraftApproval = !!req.body.requireDraftApproval;
+  if (req.body.requireMfa != null) {
+    if (!req.body.requireMfa && mfa.forcedByServer()) throw bad("This server requires two-step sign-in for everyone (NYAYA_REQUIRE_MFA).");
+    s.requireMfa = !!req.body.requireMfa;
+  }
   if (req.body.closedCaseYears != null) {
     const y = Number(req.body.closedCaseYears);
     if (!Number.isFinite(y) || y < 1 || y > 100) throw bad("Retention must be between 1 and 100 years.");
@@ -1449,7 +1564,11 @@ app.get("/api/office/precedents", wrap((req, res) => {
 app.get("/api/office/audit", wrap((req, res) => {
   // Entries from before offices existed belong to the office that took over that data.
   const legacy = store.get("offices", req.user.officeId)?.legacyAudit;
-  res.json(store.all("audit").filter((e) => e.caseId === officeLog() || (legacy && e.caseId === "office")).filter((e) => !e.action.startsWith("auth.")).slice(-300).reverse());
+  // Security events always show; routine sign-ins, sign-outs and failures
+  // only with ?auth=1 (for reviewing sign-in activity).
+  const ROUTINE = new Set(["auth.signed_in", "auth.signed_out", "auth.password_ok", "auth.failed"]);
+  const withAuth = req.query.auth === "1";
+  res.json(store.all("audit").filter((e) => e.caseId === officeLog() || (legacy && e.caseId === "office")).filter((e) => withAuth || !ROUTINE.has(e.action)).slice(-300).reverse());
 }));
 
 app.get("/api/office/precedents/:id", wrap((req, res) => res.json(need("precedents", req.params.id))));

@@ -23,7 +23,7 @@
   - encryption at rest;
   - per-office and per-case access.
 - **Blockers before government (CJIS) use:**
-  1. multi-factor authentication;
+  1. ~~multi-factor authentication~~ (done 2026-12-13: authenticator-app codes, see §7); SSO with the agency's identity provider is still recommended;
   2. FIPS 140-validated cryptography;
   3. a key held outside the data folder (KMS or HSM);
   4. TLS deployment;
@@ -90,7 +90,7 @@ Key: ✅ in the app · 🟡 partly · ❌ gap in the app · 🏢 the agency or h
 | Area | Requirement (paraphrased) | Status |
 |---|---|---|
 | Identification & authentication | Unique accounts for each person | ✅ No shared accounts; demo accounts must be removed before real use (the app supports this) |
-| | **Multi-factor authentication** for access to CJI (audited since October 2024) | ❌ **Blocker.** Add TOTP (authenticator app) at minimum; ideally SSO with the agency's identity provider (SAML/OIDC), which brings its MFA and offboarding |
+| | **Multi-factor authentication** for access to CJI (audited since October 2024) | ✅ Authenticator-app codes (TOTP, RFC 6238), required by default for real offices; recovery codes; administrator reset. SSO (SAML/OIDC) with the agency's identity provider is still the better long-term answer, for offboarding and phishing-resistant keys |
 | | Password rules: minimum length, screened against common or compromised lists, no forced composition or periodic change | ✅ 12+ characters with screening; add a breached list via `NYAYA_PASSWORD_BLOCKLIST` |
 | | Lock after at most 5 failed attempts for at least 10 minutes | ✅ 5 attempts, 15 minutes, plus a username pause |
 | Access control | Least privilege; access by need to know | ✅ Office isolation, per-case members (edit or view), admin-only office functions, attorney-only decisions |
@@ -120,7 +120,7 @@ Government buyers, and cloud hosting under FedRAMP or StateRAMP, will ask for th
 | AC-2(3) disable inactive accounts | ❌ to add |
 | AC-10 concurrent session limit | ❌ optional; admins can see and end sessions |
 | AU-6 review and alerting (e.g. many failed sign-ins) | ❌ to add (SIEM) |
-| IA-2(1)(2) MFA | ❌ |
+| IA-2(1)(2) MFA | ✅ TOTP (phishing-resistant keys via SSO later) |
 | SC-8 TLS, SC-13 FIPS cryptography, SC-12 key management | 🏢 / ❌ as above |
 | SC-28 encryption at rest | 🟡 AES-256-GCM, FIPS module pending |
 | SI-10 input validation, SI-11 error handling | ✅ checked by tests and the pentest |
@@ -139,7 +139,7 @@ Government buyers, and cloud hosting under FedRAMP or StateRAMP, will ask for th
 
 ## 6. Recommended order of work
 
-1. **Multi-factor authentication.** TOTP now; SSO (SAML/OIDC) next. This is the single largest gap for both government and firms.
+1. ~~**Multi-factor authentication.**~~ TOTP done (§7). Next: **SSO (SAML/OIDC)**, which also gives phishing-resistant keys (FIDO2) and central offboarding.
 2. **Inactive-account disable** and an **access-review export**.
 3. **Audit log off-system:** forward each entry to syslog or a SIEM; protect audit entries younger than 1 year from disposal; alert on lockouts and repeated failures.
 4. **FIPS mode:** PBKDF2 for passwords; run on a FIPS-validated OpenSSL; document it.
@@ -148,3 +148,40 @@ Government buyers, and cloud hosting under FedRAMP or StateRAMP, will ask for th
 7. **CI:** `npm audit`, `npm test` and `npm run pentest` on every change.
 8. **Deployment guide:** TLS proxy, hosting in a CJIS-approved government cloud, the environment settings in `.env.example`.
 9. **Independent penetration test** and the CSA's review before any real CJI goes in.
+
+## 7. Addendum: two-step sign-in (added 2026-12-13)
+
+**How it works**
+- Authenticator-app codes (TOTP, RFC 6238): 6 digits, 30-second steps, one step of clock drift allowed either way. Each code works once.
+- Sign-in has two steps. A correct password returns only a short-lived ticket (5 minutes, kept in memory, 5 tries). There is no session cookie until the code is right.
+- Wrong codes count toward the same lockout as wrong passwords: 5 failures lock the account for 15 minutes.
+- 10 single-use recovery codes are shown once. Only their hashes are stored. Using one is recorded in the audit log.
+- The secret is stored in the encrypted store. It never appears in any response, and the tests and pentest check this.
+
+**Who must use it**
+- Real offices require it by default. Demo offices do not, unless an administrator turns it on.
+- An administrator can require it under Office rules. `NYAYA_REQUIRE_MFA=1` forces it everywhere, and then it cannot be switched off in the app.
+- **Enforced on the server.** Someone who must set it up, or must replace a temporary password, can reach only that setup. Every other API call returns 403.
+
+**Administration**
+- If a phone is lost, the administrator resets two-step sign-in. That signs the person out, and they set it up again at their next sign-in. Administrators cannot reset their own.
+- Turning two-step sign-in on, or changing a password, ends the person's other sessions.
+- These events go to the audit log: turned on, turned off, recovery codes replaced or used, reset by an administrator, and password accepted while waiting for the code.
+
+**Testing**
+- `test/mfa.test.js` covers:
+  - the RFC test values;
+  - password alone is refused;
+  - the ticket is not a session;
+  - replay and recovery-code reuse;
+  - lockout after 5 wrong codes;
+  - the office requirement and gate;
+  - administrator reset;
+  - the temporary-password gate;
+  - no secrets in responses.
+- `npm run pentest` attacks the two-step sign-in in four ways: the ticket used as a cookie, an altered ticket, guessing codes, and access with a temporary password. It also scans responses for secrets. **Results:** no findings apart from the expected LOW finding for HSTS over HTTP.
+
+**Still open**
+- Phishing-resistant authentication (FIDO2/WebAuthn) and SSO.
+- An alert to a SIEM on lockouts.
+- Pending-sign-in tickets live in memory, which is fine for a single server. Several servers would need a shared store.

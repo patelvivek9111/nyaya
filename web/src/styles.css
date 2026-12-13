@@ -1069,3 +1069,13 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: none; }
 /* System use notification on the sign-in card */
 .signin-notice { font-size: 12px; line-height: 1.5; color: var(--ink-2, var(--muted)); background: var(--paper-2, rgba(0,0,0,.03)); border: 1px solid var(--line, rgba(0,0,0,.1)); border-radius: 8px; padding: 10px 12px; margin: 4px 0 0; }
 
+
+/* Two-step sign-in */
+.code-input { font-family: var(--mono, ui-monospace, monospace); font-size: 20px; letter-spacing: 0.2em; text-align: center; }
+.mfa-steps { margin: 0 0 12px; padding-left: 18px; display: grid; gap: 6px; }
+.mfa-qr { display: flex; gap: 16px; align-items: center; margin: 4px 0 14px; flex-wrap: wrap; }
+.mfa-qr img { width: 168px; height: 168px; background: #fff; border-radius: 8px; padding: 6px; border: 1px solid var(--line, rgba(0,0,0,.1)); }
+.mfa-key { display: block; margin: 6px 0; font-size: 13px; word-break: break-all; user-select: all; }
+.recovery-codes { columns: 2; margin: 8px 0 12px; padding-left: 22px; font-size: 14px; }
+.recovery-codes li { margin: 2px 0; }
+.gate-card { max-width: 460px; }

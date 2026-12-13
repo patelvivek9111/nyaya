@@ -13,13 +13,12 @@ function headers(extra = {}) {
   return { "X-Requested-With": "nyaya", ...extra };
 }
 async function handle(res) {
-  if (res.status === 401 && !res.url.includes("/api/auth/login")) window.dispatchEvent(new Event("nyaya:signed-out"));
+  if (res.status === 401 && !/\/api\/auth\/(login|mfa)$/.test(new URL(res.url).pathname)) window.dispatchEvent(new Event("nyaya:signed-out"));
   const type = res.headers.get("content-type") || "";
   const body = type.includes("json") ? await res.json() : await res.text();
-  if (res.status === 401 && current) {
-    current = null;
-    window.dispatchEvent(new Event("nyaya:signedout"));
-  }
+  // The server wants something first (a new password, or two-step setup,
+  // e.g. after an administrator started requiring it): App shows that screen.
+  if (res.status === 403 && body?.gate) window.dispatchEvent(new CustomEvent("nyaya:gate", { detail: body.gate }));
   if (!res.ok) throw new Error(body?.error || `Request failed (${res.status})`);
   return body;
 }

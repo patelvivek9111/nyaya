@@ -4,7 +4,7 @@ import {
   LayoutDashboard, ListChecks, MessageSquareText, Moon, Plus, ShieldCheck, Sun, Table2, Waypoints,
 } from "lucide-react";
 import { api, setCurrentUser } from "./api.js";
-import { AccountMenu, ChangePassword, SignIn } from "./Account.jsx";
+import { AccountMenu, ChangePassword, Gate, SignIn, TwoStep } from "./Account.jsx";
 import Admin from "./views/Admin.jsx";
 import { AiBadge, Avatar, CaseCtx, ErrorNote, Modal, useAction, useTheme } from "./ui.jsx";
 import SourceDrawer from "./SourceDrawer.jsx";
@@ -69,7 +69,7 @@ const VIEWS = { overview: Overview, evidence: Evidence, ask: Ask, assertions: Le
 const FULL_BLEED = new Set(["board", "timeline", "tables", "ask"]);
 const tabLabel = (t, mode) => (typeof t.label === "function" ? t.label(mode) : t.label);
 
-function SideFoot({ me, onSignOut, onPassword, status, theme, toggleTheme }) {
+function SideFoot({ me, onSignOut, onPassword, onTwoStep, status, theme, toggleTheme }) {
   return (
     <div className="side-foot">
       <div className="side-row">
@@ -79,7 +79,7 @@ function SideFoot({ me, onSignOut, onPassword, status, theme, toggleTheme }) {
           {theme === "dark" ? <Sun /> : <Moon />}
         </button>
       </div>
-      <AccountMenu me={me} onSignOut={onSignOut} onPassword={onPassword} />
+      <AccountMenu me={me} onSignOut={onSignOut} onPassword={onPassword} onTwoStep={onTwoStep} />
     </div>
   );
 }
@@ -249,6 +249,7 @@ export default function App() {
   const [cases, setCases] = useState([]);
   const [me, setMe] = useState(undefined); // undefined: checking; null: signed out
   const [pw, setPw] = useState(false);
+  const [twoStep, setTwoStep] = useState(false);
   const [theme, toggleTheme] = useTheme();
   const { error, setError, run } = useAction();
 
@@ -257,12 +258,16 @@ export default function App() {
     api.get("/api/status").then(setStatus).catch(() => setStatus({ ai: { mode: "offline" } }));
     api.get("/api/auth/me").then(signedIn).catch(() => setMe(null));
     const out = () => { setCurrentUser(null); setMe(null); };
+    // The server asks for something first (new password, two-step setup).
+    const gate = () => api.get("/api/auth/me").then(signedIn).catch(() => {});
     window.addEventListener("nyaya:signed-out", out);
-    return () => window.removeEventListener("nyaya:signed-out", out);
+    window.addEventListener("nyaya:gate", gate);
+    return () => { window.removeEventListener("nyaya:signed-out", out); window.removeEventListener("nyaya:gate", gate); };
   }, []);
+  const refreshMe = () => api.get("/api/auth/me").then(signedIn).catch(() => setMe(null));
 
   const loadCases = useCallback(() => run(async () => setCases(await api.get("/api/cases"))), []); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (me) loadCases(); }, [me, loadCases, route.caseId]);
+  useEffect(() => { if (me && !me.gate) loadCases(); }, [me, loadCases, route.caseId]);
   // Full status (Claude, transcription) is only given to a signed-in user.
   useEffect(() => { if (me) api.get("/api/status").then(setStatus).catch(() => {}); }, [me?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -276,17 +281,17 @@ export default function App() {
 
   if (me === undefined) return <div className="loading">Loading…</div>;
   if (!me) return <SignIn onSignedIn={signedIn} />;
+  if (me.gate) return <Gate key={me.gate} me={me} onDone={refreshMe} onSignOut={signOut} />;
 
-  const foot = <SideFoot me={me} onSignOut={signOut} onPassword={() => setPw(true)} status={status} theme={theme} toggleTheme={toggleTheme} />;
+  const foot = <SideFoot me={me} onSignOut={signOut} onPassword={() => setPw(true)} onTwoStep={() => setTwoStep(true)} status={status} theme={theme} toggleTheme={toggleTheme} />;
   return (
     <>
       {error && <div style={{ position: "fixed", top: 10, left: "50%", transform: "translateX(-50%)", zIndex: 80 }}><ErrorNote error={error} /></div>}
       {route.caseId
         ? <CaseShell key={`${route.caseId}-${me.id}`} caseId={route.caseId} tab={route.tab} status={status} foot={foot} />
         : <HomeShell cases={cases} reload={loadCases} status={status} foot={foot} admin={route.admin && me.admin} />}
-      {(pw || me.mustChangePassword) && (
-        <ChangePassword forced={me.mustChangePassword} onClose={(changed) => { setPw(false); if (changed) signedIn({ ...me, mustChangePassword: false }); }} />
-      )}
+      {pw && <ChangePassword onClose={(changed) => { setPw(false); if (changed) refreshMe(); }} />}
+      {twoStep && <TwoStep me={me} onClose={() => setTwoStep(false)} onChanged={(m) => (m ? signedIn(m) : refreshMe())} />}
     </>
   );
 }
