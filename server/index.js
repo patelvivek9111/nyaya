@@ -359,9 +359,25 @@ setInterval(writeAnchor, 3600e3).unref();
 // ---------------------------------------------------------------------------
 // Sign-in
 
+// Five failed sign-ins for a username, whether or not it exists, pause that
+// username for a minute. This slows password guessing across many usernames
+// (account lockout only covers real accounts) and answers the same either way.
+const THROTTLE_FAILS = 5;
+const THROTTLE_MS = 60 * 1000;
+const throttle = new Map();
 app.post("/api/auth/login", wrap((req, res) => {
+  const k = String(req.body?.username ?? "").trim().toLowerCase().slice(0, 80);
+  const now = Date.now();
+  const t = throttle.get(k);
+  if (t?.until > now) return res.status(429).json({ error: "Too many failed sign-ins for this username. Wait a minute and try again. If your account is locked, an administrator can unlock it." });
   const r = auth.attemptLogin(req.body?.username, req.body?.password);
-  if (r.error) return res.status(401).json({ error: r.error });
+  if (r.error) {
+    const fails = (t && !(t.until && t.until <= now) ? t.fails : 0) + 1;
+    if (throttle.size > 10000) throttle.clear();
+    throttle.set(k, fails >= THROTTLE_FAILS ? { fails: 0, until: now + THROTTLE_MS } : { fails, until: 0 });
+    return res.status(401).json({ error: r.error });
+  }
+  throttle.delete(k);
   auth.startSession(res, r.user, req);
   res.json(auth.publicUser(r.user));
 }));
@@ -431,7 +447,10 @@ app.patch("/api/admin/users/:id", wrap((req, res) => {
   for (const k of ["name", "role"]) if (req.body[k] != null) patch[k] = String(req.body[k]).trim().slice(0, 80) || u[k];
   if (req.body.admin != null) patch.admin = !!req.body.admin;
   if (req.body.active != null) patch.active = !!req.body.active;
-  if (req.body.unlock) Object.assign(patch, { lockedUntil: null, failedLogins: 0 });
+  if (req.body.unlock) {
+    Object.assign(patch, { lockedUntil: null, failedLogins: 0 });
+    throttle.delete(u.username.toLowerCase());
+  }
   if (req.body.password != null) {
     const problem = auth.passwordProblem(req.body.password);
     if (problem) throw bad(`Temporary password: ${problem}`);
