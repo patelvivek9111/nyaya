@@ -166,3 +166,18 @@ test("command-line virus scanner (e.g. Microsoft Defender): clean, threat, and s
     delete process.env.NYAYA_SCAN_COMMAND;
   }
 });
+
+test("audit entries outlive case disposal and cannot be changed or deleted (AU-9, AU-11)", async () => {
+  const { CASE_CONTENT } = await import("../server/offices.js");
+  assert.ok(!CASE_CONTENT.includes("audit"), "disposal never touches the audit log");
+  const c = store.all("cases")[0];
+  store.audit(c.id, { name: "Test", role: "admin" }, "test.marker", c.id, {});
+  const before = store.all("audit", { caseId: c.id }).length;
+  assert.ok(before > 0);
+  // What disposal does to a case's content.
+  for (const col of CASE_CONTENT) store.remove(col, (r) => r.caseId === c.id);
+  assert.equal(store.all("audit", { caseId: c.id }).length, before, "the case's audit trail is kept");
+  assert.throws(() => store.remove("audit", () => true), /append-only/);
+  assert.throws(() => store.update("audit", store.all("audit")[0].id, { action: "x" }), /append-only/);
+  assert.equal(store.verifyAudit().ok, true);
+});

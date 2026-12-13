@@ -426,7 +426,12 @@ export function insert(collection, record, { persist = true } = {}) {
   return rec;
 }
 
+// The audit log is append-only (AU-9) and outlives case disposal (AU-11):
+// no code path may change or delete an entry.
+const appendOnly = (collection) => { if (collection === "audit") throw new Error("The audit log is append-only."); };
+
 export function update(collection, id, patch) {
+  appendOnly(collection);
   const rec = get(collection, id);
   if (!rec) return null;
   Object.assign(rec, patch);
@@ -435,6 +440,7 @@ export function update(collection, id, patch) {
 }
 
 export function remove(collection, predicate) {
+  appendOnly(collection);
   const before = db[collection].length;
   db[collection] = db[collection].filter((r) => !predicate(r));
   save();

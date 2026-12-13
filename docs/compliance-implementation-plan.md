@@ -19,7 +19,7 @@ This plan lists:
 
 | Part | Status |
 |---|---|
-| Application security controls | **Built and tested.** 239 automated tests and an internal penetration test, with no critical, high or medium findings. |
+| Application security controls | **Built and tested.** 241 automated tests and an internal penetration test, with no critical, high or medium findings. |
 | CJIS deployment controls (HTTPS, FIPS, key manager, SIEM, backups) | **Supported in the software.** Each must be switched on in the deployment. The CJIS profile refuses to start the server until it is. |
 | Agency and organisational controls | **Not software.** Agreements, background checks, training, incident response, physical security, independent assessment. See Phases 0 and 4. |
 
@@ -161,7 +161,7 @@ The profile also:
 
 ### Phase 3: Verify (weeks 5–6). Owners: IT, then an independent assessor.
 
-1. `npm test` (239 tests) and `npm run pentest` against a staging copy, never against live data.
+1. `npm test` (241 tests) and `npm run pentest` against a staging copy, never against live data.
 2. **Restore drill:**
    - take a backup (Compliance tab, then **Back up now**);
    - run `npm run restore -- <folder>` on a separate machine with the same key;
@@ -275,19 +275,34 @@ NYAYA_OIDC_NAME=Agency account
 
 ---
 
-## 7. Still to build
+## 7. Remaining gaps: plan
 
-These are recommended next, though not blockers.
+The 13 December assessment marked some items partly done (🟡) or missing from the app (❌). Most were closed later that day. This is what is left, and its order.
 
-1. ~~Single sign-on~~ (done: OpenID Connect). **SAML 2.0**, for identity providers without OpenID Connect, and **SCIM** provisioning, so accounts are created and removed from the directory automatically.
-2. ~~Malware scanning of uploads~~ (done: ClamAV or a command-line scanner).
-3. **Per-case encryption keys**, so disposal also destroys the case's key (crypto-erase).
-4. **CJI labelling** of cases and documents, and export controls by label.
-5. **More than one server:** move pending two-step sign-ins and rate-limit counters to a shared store.
-6. **SIEM formats:** add CEF or LEEF if the agency's SIEM prefers them to JSON over syslog.
+**Phase A: close the remaining app gaps (in progress)**
+
+| # | Gap | Control | Work | Status |
+|---|---|---|---|---|
+| A1 | No limit on sessions per person | AC-10 | `NYAYA_MAX_SESSIONS` (default 3 under the CJIS profile): a new sign-in ends the person's oldest sessions beyond the limit, audited | Built |
+| A2 | Audit entries must survive case disposal for at least a year | AU-11 | Disposal removes case content only; audit entries are kept. A regression test proves it | Built |
+| A3 | No automatic checks on each change | CM-3, RA-5, SA-11 | GitHub Actions: `npm ci`, `npm audit --audit-level=high`, `npm test`, `npm run pentest` and a web build on every push and pull request | Built |
+| A4 | No written incident-response plan | IR-4, IR-6, IR-8; ABA Op. 483 | `docs/incident-response-plan.md`: a template the agency or firm completes, tied to Nyaya's alerts, audit log and backups | Built |
+| A5 | Assessment tables out of date | CA-5 | Tables in the security assessment show today's status | Built |
+
+**Phase B: set up what is built (deployment; no code)**
+
+- Two-step sign-in is built but not switched on: tick "Require two-step sign-in" for each office and have everyone enrol, or rely on the identity provider's multi-factor.
+- Single sign-on, virus scanning, HTTPS, FIPS, key manager, log shipping, alerts and backups: §4 and the checklist in §8.
+
+**Phase C: build next (larger; not blockers)**
+
+1. **SCIM provisioning**, so accounts are created and removed from the agency directory automatically. **SAML 2.0** for identity providers without OpenID Connect.
+2. **Per-case encryption keys**, so disposal also destroys the case's key (crypto-erase).
+3. **CJI labelling** of cases and documents, and export controls by label.
+4. **More than one server:** move pending two-step sign-ins and rate-limit counters to a shared store.
+5. **SIEM formats:** add CEF or LEEF if the agency's SIEM prefers them to JSON over syslog.
 
 ---
-
 ## 8. Checklist before go-live
 
 - [ ] Hosting chosen; Management Control Agreement and CJIS Security Addendum signed
