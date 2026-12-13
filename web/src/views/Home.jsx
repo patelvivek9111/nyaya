@@ -80,7 +80,7 @@ export default function Home({ cases, reload, status, onNew }) {
         </p>
         <div className="home-actions">
           <button className="btn primary" onClick={onNew}><Plus />New case</button>
-          <button className="btn ghost" disabled={busy} onClick={() => { if (confirm("Restore the two demo cases? This erases all cases, uploads and review history.")) run(async () => { await api.post("/api/admin/reseed"); await reload(); }); }}><RefreshCw />Reset demo data</button>
+          {me.admin && me.office?.demo && <button className="btn ghost" disabled={busy} onClick={() => { if (confirm("Restore the demo cases and accounts? This erases all cases, uploads, review history and accounts in every office, and signs everyone out.")) run(async () => { await api.post("/api/admin/reseed", { confirm: "RESET" }); window.location.reload(); }); }}><RefreshCw />Reset demo data</button>}
         </div>
       </section>
       <ErrorNote error={error} />
@@ -111,7 +111,7 @@ export default function Home({ cases, reload, status, onNew }) {
       </div>
 
       <p className="footnote">
-        Demo cases are entirely fictional. This is a pilot prototype: it has no authentication, tenant isolation or encryption at rest. Do not load real client or criminal justice information.
+        Demo cases are entirely fictional. This is a pilot prototype: sign-in is local demo accounts (no SSO yet), and there is no tenant isolation or encryption at rest. Do not load real client or criminal justice information.
       </p>
     </div>
   );

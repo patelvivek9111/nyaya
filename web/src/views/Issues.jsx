@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Plus, X } from "lucide-react";
 import { api } from "../api.js";
+import { HistoryButton } from "../History.jsx";
 import { Cite, ErrorNote, Modal, PageHead, Pill, Quote, useAction, useCase } from "../ui.jsx";
 
 function Column({ title, tone, children, count }) {
@@ -48,6 +49,7 @@ function IssueBlock({ i }) {
           <p>{i.description}</p>
           {i.authority && <p className="muted small">Authority note: {i.authority}</p>}
         </div>
+        <HistoryButton id={i.id} title={`History: ${i.label}`} />
       </div>
       <div className="matrix">
         <Column title="Supporting / relevant" tone="ok" count={sup.length}>{sup.map((l) => <LinkItem key={l.passageId} l={l} />)}{!sup.length && <p className="muted small">None linked.</p>}</Column>

@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
-  Ban, Check, Clock3, Download, GitCompareArrows, Pencil, Plus, RotateCcw, Sparkles, Table2, Trash2, TriangleAlert, X,
+  Archive, ArchiveRestore, Ban, Check, Clock3, Download, GitCompareArrows, Pencil, Plus, RotateCcw, Sparkles, Table2, Trash2, TriangleAlert, X,
 } from "lucide-react";
 import { api } from "../api.js";
-import { Cite, Empty, ErrorNote, Modal, Pill, Quote, SourceIcon, fmtDate, label, shortName, useAction, useCase } from "../ui.jsx";
+import { HistoryButton } from "../History.jsx";
+import { Byline, Cite, Empty, ErrorNote, Modal, Pill, Quote, SourceIcon, Working, costNote, fmtDate, label, shortName, useAction, useCase, useTracked } from "../ui.jsx";
 
 const key = (row, col) => `${row}::${col}`;
 const CX_CATEGORIES = ["direct_conflict", "changed_recollection", "omission", "ambiguity", "different_vantage_point", "non_comparable_time"];
@@ -198,7 +199,7 @@ function CellPanel({ t, row, col, rows, onClose }) {
               <Pill value={cell.review} />
               {cell.status === "not_stated" && <Pill tone="muted">Not stated</Pill>}
               {cell.status === "unsupported" && <Pill tone="bad" title="The answer did not cite a passage from this source">Unsupported</Pill>}
-              <span className="muted small ml-auto" title={cell.model || ""}>{label(cell.method)} · {fmtDate(cell.at)}</span>
+              <Byline className="ml-auto" item={cell} />
             </div>
             {stale && stale !== "empty" && <div className="rt-stale"><TriangleAlert />{STALE_TEXT[stale] ?? "Out of date."} {["accepted", "edited"].includes(cell.review) ? "It was reviewed, so it will not be overwritten: re-check it against the source." : "The next fill will re-ask it."}</div>}
             <div className={`rt-answer ${cell.review === "rejected" ? "rejected" : ""}`}>
@@ -295,6 +296,7 @@ export default function Tables() {
   const [modal, setModal] = useState(null); // new | {col} | add
   const [msg, setMsg] = useState(null);
   const { busy, error, run } = useAction();
+  const tracked = useTracked("table_fill");
 
   const rows = useMemo(() => (t ? rowsOf(t, ctx.sources) : []), [t, ctx.sources]);
   const stats = useMemo(() => {
@@ -333,23 +335,31 @@ export default function Tables() {
   }, [sel, rows, t]);
 
   const fill = () => run(async () => {
-    const r = await api.post(`/api/tables/${t.id}/fill`);
+    const r = await tracked.post(`/api/tables/${t.id}/fill`);
     const how = r.mode === "claude" ? `Claude · ${r.model}` : "offline: best-matching excerpt";
-    setMsg(`Filled ${r.filled + r.notStated + r.unsupported} cell(s) from ${r.rows} source(s) (${how}). ${r.notStated} not stated${r.unsupported ? `, ${r.unsupported} unsupported` : ""}. ${r.reused} cell(s) reused without re-reading.${r.errors?.length ? ` Failed: ${r.errors.join("; ")}` : ""}`);
+    setMsg(`Filled ${r.filled + r.notStated + r.unsupported} cell(s) from ${r.rows} source(s) (${how}). ${r.notStated} not stated${r.unsupported ? `, ${r.unsupported} unsupported` : ""}. ${r.reused} cell(s) reused without re-reading.${r.errors?.length ? ` Failed: ${r.errors.join("; ")}` : ""}${costNote(r.cost)}`);
     await ctx.reload();
   });
   const removeCol = (col) => run(async () => {
-    if (!window.confirm(`Remove the column "${col.label}"? Its cells are discarded (the action is recorded in the audit log).`)) return;
+    if (!window.confirm(`Remove the column "${col.label}"? You can put it back from the table's History.`)) return;
     await api.patch(`/api/tables/${t.id}`, { removeColumn: col.id });
     setSel(null);
     await ctx.reload();
   });
   const removeTable = () => run(async () => {
-    if (!window.confirm(`Delete the table "${t.title}"? This cannot be undone; the deletion is recorded in the audit log.`)) return;
+    if (!window.confirm(`Archive the table "${t.title}"? It is hidden from the case and from drafting, with all its cells and review history kept. You can restore it at any time.`)) return;
     await api.del(`/api/tables/${t.id}`);
     setSel(null);
     await ctx.reload();
   });
+  const unarchive = (id) => run(async () => {
+    await api.post(`/api/tables/${id}/unarchive`);
+    setTid(id);
+    setShowArchived(false);
+    await ctx.reload();
+  });
+  const archived = ctx.archivedTables ?? [];
+  const [showArchived, setShowArchived] = useState(false);
 
   const selRow = sel && rows.find((r) => r.id === sel.row);
   const selCol = sel && t?.columns.find((c) => c.id === sel.col);
@@ -367,9 +377,26 @@ export default function Tables() {
               {tables.map((x) => <option key={x.id} value={x.id}>{x.title}</option>)}
             </select>
           )}
+          {archived.length > 0 && <button className="btn sm ghost" onClick={() => setShowArchived(true)}><Archive />Archived ({archived.length})</button>}
           <button className="btn sm" onClick={() => setModal("new")}><Plus />New table</button>
         </div>
       </div>
+      {showArchived && (
+        <Modal title="Archived review tables" onClose={() => setShowArchived(false)}>
+          <ul className="hx-list">
+            {archived.map((x) => (
+              <li key={x.id}>
+                <div className="hx-head">
+                  <strong>{x.title}</strong>
+                  <span className="muted small">{x.columns.length} questions · {Object.keys(x.cells).length} cells · archived by {x.archivedBy} · {fmtDate(x.archivedAt)}</span>
+                  <button className="btn xs ml-auto" disabled={busy} onClick={() => unarchive(x.id)}><ArchiveRestore />Restore</button>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <ErrorNote error={error} />
+        </Modal>
+      )}
 
       {!t ? (
         <div className="content"><Empty title="No review tables yet">Ask the same questions of every source and compare the answers side by side. <div style={{ marginTop: 14 }}><button className="btn primary" onClick={() => setModal("new")}><Table2 />Create a review table</button></div></Empty></div>
@@ -381,12 +408,14 @@ export default function Tables() {
             <div className="ml-auto row" style={{ gap: 6 }}>
               <button className="btn sm" onClick={() => setModal("add")}><Plus />Column</button>
               <button className="btn sm" onClick={() => exportCsv(t, rows, ctx)}><Download />CSV</button>
-              <button className="icon-btn sm" title="Delete table" aria-label="Delete table" onClick={removeTable}><Trash2 /></button>
+              <HistoryButton id={t.id} className="btn sm ghost" title={`History: ${t.title}`} />
+              <button className="icon-btn sm" title="Archive table" aria-label="Archive table" onClick={removeTable}><Archive /></button>
               <button className="btn sm primary" disabled={busy || !stats.todo || !t.columns.length} onClick={fill} title="Only empty or out-of-date cells are sent for extraction">
                 <Sparkles />{busy ? "Filling…" : stats.todo ? `Fill ${stats.todo} cell${stats.todo === 1 ? "" : "s"}` : "Up to date"}
               </button>
             </div>
           </div>
+          {tracked.started && <div className="rt-msgs"><Working tracked={tracked} idleLabel="Filling the table" /></div>}
           {(msg || error) && <div className="rt-msgs">{msg && <div className="ok-note">{msg}</div>}<ErrorNote error={error} /></div>}
           <div className="grow-area rt-area">
             {!t.columns.length ? (
