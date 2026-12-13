@@ -18,6 +18,9 @@ import { layoutFor, renderDocx } from "./docx.js";
 import { search } from "./search.js";
 import * as auth from "./auth.js";
 import * as mfa from "./mfa.js";
+import * as compliance from "./compliance.js";
+import https from "node:https";
+import http from "node:http";
 import { bootstrapUsers, ensureTenancy } from "./seed.js";
 import { CASE_CONTENT, removeDemoOffices } from "./offices.js";
 import * as actions from "./actions.js";
@@ -29,6 +32,16 @@ import * as delta from "./delta.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
+
+// Under the CJIS profile the server does not start while a mandatory control
+// is missing (see server/compliance.js).
+{
+  const problems = compliance.startupProblems();
+  if (problems.length) {
+    console.error(`Nyaya will not start: the CJIS profile (NYAYA_COMPLIANCE=cjis) needs:\n${problems.map((x) => `  - ${x}`).join("\n")}\nSee docs/compliance-implementation-plan.md.`);
+    process.exit(1);
+  }
+}
 
 store.load();
 if (store.isEmpty() || process.argv.includes("--reseed") || process.argv.includes("--reseed-only")) {
@@ -44,6 +57,7 @@ if (store.isEmpty() || process.argv.includes("--reseed") || process.argv.include
 // Data from before sign-in existed gets the demo offices and accounts.
 if (ensureTenancy()) console.log("Added demo offices and accounts to existing data (see README: Demo accounts).");
 bootstrapUsers();
+compliance.start();
 // Messages from before scans and recordings could be given text.
 {
   let n = 0;
@@ -60,6 +74,7 @@ for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => { store.flush(); 
 
 const app = express();
 app.disable("x-powered-by");
+app.use("/api", compliance.rateLimit);
 app.use(express.json({ limit: "2mb" }));
 // Behind a TLS-terminating proxy, NYAYA_TRUST_PROXY (e.g. "1" or "loopback")
 // lets req.secure and req.ip reflect the proxy's X-Forwarded-* headers.
@@ -671,6 +686,7 @@ app.patch("/api/admin/office", wrap((req, res) => {
   const before = JSON.parse(JSON.stringify(o.settings ?? {}));
   const s = { ...o.settings, retention: { ...o.settings?.retention } };
   if (req.body.requireDraftApproval != null) s.requireDraftApproval = !!req.body.requireDraftApproval;
+  if (req.body.outsideServices != null) s.outsideServices = !!req.body.outsideServices;
   if (req.body.requireMfa != null) {
     if (!req.body.requireMfa && mfa.forcedByServer()) throw bad("This server requires two-step sign-in for everyone (NYAYA_REQUIRE_MFA).");
     s.requireMfa = !!req.body.requireMfa;
@@ -684,6 +700,37 @@ app.patch("/api/admin/office", wrap((req, res) => {
   store.update("offices", o.id, { settings: s, name: o.name });
   store.audit(officeLog(), actor(req), "office.settings_changed", o.id, { before, after: s });
   res.json(auth.publicUser(req.user).office);
+}));
+
+// ---------------------------------------------------------------------------
+// Compliance: report, backups, access review (server/compliance.js)
+
+app.get("/api/admin/compliance", wrap((req, res) => {
+  requireAdmin(req);
+  res.json(compliance.report(req.user.officeId));
+}));
+
+app.post("/api/admin/backup", wrap(async (req, res) => {
+  requireAdmin(req);
+  res.json(await compliance.runBackup("requested", actor(req)));
+}));
+
+app.get("/api/admin/access-review.csv", wrap((req, res) => {
+  requireAdmin(req);
+  store.audit(officeLog(), actor(req), "office.access_review_exported", req.user.officeId, {});
+  res.set("Content-Type", "text/csv; charset=utf-8");
+  res.set("Content-Disposition", `attachment; filename="access-review-${new Date().toISOString().slice(0, 10)}.csv"`);
+  res.set("Content-Security-Policy", "sandbox");
+  res.send(compliance.accessReviewCsv(req.user.officeId));
+}));
+
+app.post("/api/admin/access-review", wrap((req, res) => {
+  requireAdmin(req);
+  const note = String(req.body?.note ?? "").slice(0, 1000);
+  const review = { at: new Date().toISOString(), by: req.user.name, note };
+  store.update("offices", req.user.officeId, { accessReview: review });
+  store.audit(officeLog(), actor(req), "office.access_review_confirmed", req.user.officeId, { note });
+  res.json(review);
 }));
 
 // ---------------------------------------------------------------------------
@@ -2175,7 +2222,20 @@ app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   res.status(status).json({ error: message });
 });
 
-app.listen(PORT, () => {
+// HTTPS when a certificate is configured (TLS 1.2+, approved suites); an
+// optional plain-HTTP port only redirects to HTTPS.
+const tlsOpts = compliance.tlsOptions();
+const server = tlsOpts ? https.createServer(tlsOpts, app) : http.createServer(app);
+server.headersTimeout = 60e3;
+server.requestTimeout = 30 * 60e3; // long uploads and transcriptions
+server.listen(PORT, () => {
   const s = ai.aiStatus();
-  console.log(`Nyaya API on http://localhost:${PORT}  (AI: ${s.mode}${s.model ? ` / ${s.model}` : ""}${s.mode === "claude" && process.env.NYAYA_CLAUDE_FEATURES ? `, only for: ${process.env.NYAYA_CLAUDE_FEATURES}` : ""})`);
+  console.log(`Nyaya API on ${tlsOpts ? "https" : "http"}://localhost:${PORT}  (AI: ${s.mode}${s.model ? ` / ${s.model}` : ""}${s.mode === "claude" && process.env.NYAYA_CLAUDE_FEATURES ? `, only for: ${process.env.NYAYA_CLAUDE_FEATURES}` : ""})${compliance.PROFILE ? `  [profile: ${compliance.PROFILE}]` : ""}`);
 });
+if (tlsOpts && process.env.NYAYA_HTTP_REDIRECT_PORT) {
+  http.createServer((req, res) => {
+    const host = String(req.headers.host ?? "localhost").replace(/:\d+$/, "");
+    res.writeHead(308, { Location: `https://${host}${PORT === 443 ? "" : `:${PORT}`}${req.url}` });
+    res.end();
+  }).listen(Number(process.env.NYAYA_HTTP_REDIRECT_PORT));
+}

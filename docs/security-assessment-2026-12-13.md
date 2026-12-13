@@ -185,3 +185,25 @@ Government buyers, and cloud hosting under FedRAMP or StateRAMP, will ask for th
 - Phishing-resistant authentication (FIDO2/WebAuthn) and SSO.
 - An alert to a SIEM on lockouts.
 - Pending-sign-in tickets live in memory, which is fine for a single server. Several servers would need a shared store.
+
+## 8. Addendum: deployment controls (added 2026-12-13)
+
+The remaining technical blockers are now supported in the software. Each is switched on in the deployment and shown on the **Compliance** tab. With `NYAYA_COMPLIANCE=cjis`, the server refuses to start until the mandatory ones are in place.
+
+| Former blocker | Now |
+|---|---|
+| FIPS 140 cryptography | FIPS mode (`NYAYA_FIPS=1`); passwords stored with PBKDF2-SHA256 under FIPS. Needs a Node.js on a FIPS-validated OpenSSL. |
+| Key outside the data folder | `NYAYA_DATA_KEY_COMMAND` (key manager or HSM) or `NYAYA_DATA_KEY_FILE`; `npm run rotate-key`. |
+| TLS deployment | Built-in HTTPS (TLS 1.2+, AES-GCM only), HTTP redirect, or a TLS proxy. |
+| Outside AI without an addendum | Off under the CJIS profile until approved; per-office switch. |
+| Audit log off-system, 1 year | Syslog (TLS) to a SIEM and/or a write-once file, with no gaps. |
+| Alerting | Webhook and audit alerts for lockouts, failed-sign-in bursts, resets and failures. |
+| Inactive accounts, access review | Automatic disable after 90 days; CSV review with yearly confirmation. |
+| Backups with a restore test | Scheduled, verified backups; `npm run restore`. |
+
+**Testing**
+- `test/compliance-unit.test.js` and `test/compliance-server.test.js`: 13 tests, including real HTTPS, a syslog receiver, an alert webhook, a restore and the CJIS start-up refusal.
+- Full suite: 231 pass, 1 skipped.
+- Pentest: only the expected LOW finding (no HSTS over plain HTTP).
+
+**What remains** is organisational: agreements, screening, training, the incident response plan, an independent penetration test and the CSA audit. Recommended software additions are SSO with phishing-resistant authenticators and malware scanning of uploads. See `docs/compliance-implementation-plan.md`.

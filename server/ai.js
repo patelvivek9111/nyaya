@@ -8,13 +8,14 @@ import os from "node:os";
 import path from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as progress from "./progress.js";
+import { outsideServicesAllowed } from "./compliance.js";
 import { draftSentences } from "./progress.js";
 import Anthropic from "@anthropic-ai/sdk";
 import { search, tokenize } from "./search.js";
 
 export const MODEL = process.env.NYAYA_MODEL || "claude-opus-5-5";
 
-function credentialsPresent() {
+export function credentialsPresent() {
   if (process.env.NYAYA_OFFLINE === "1") return false;
   if (process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_PROFILE) return true;
   return fs.existsSync(path.join(os.homedir(), ".config", "anthropic"));
@@ -40,6 +41,8 @@ let client = null;
 export const meter = new AsyncLocalStorage();
 
 export function aiStatus(feature) {
+  const gate = outsideServicesAllowed();
+  if (!gate.allowed) return { mode: "offline", model: null, reason: gate.reason };
   if (feature && !allowed(feature)) return { mode: "offline", model: null, reason: `Claude is switched off for ${feature} (NYAYA_CLAUDE_FEATURES).` };
   if (!credentialsPresent()) return { mode: "offline", model: null, reason: "No Anthropic credentials found (set ANTHROPIC_API_KEY to enable Claude)." };
   try {

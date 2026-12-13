@@ -32,18 +32,49 @@ export const SUPERVISOR = /supervis|chief|head|partner|managing/i;
 export const als = new AsyncLocalStorage();
 export const current = () => als.getStore()?.user ?? null;
 
+// Password hashes. scrypt by default. Under FIPS mode or the CJIS profile,
+// PBKDF2-HMAC-SHA256 (a FIPS 140 approved function, NIST SP 800-132; 600,000
+// iterations as OWASP recommends): scrypt is not available from a FIPS
+// module. Older hashes are replaced with the current kind at the next
+// successful sign-in (needsRehash).
+const PBKDF2_ITER = Math.max(100000, Number(process.env.NYAYA_PBKDF2_ITERATIONS) || 600000);
+export const approvedHashing = () => crypto.getFips() === 1 || process.env.NYAYA_COMPLIANCE === "cjis" || process.env.NYAYA_PASSWORD_HASH === "pbkdf2";
+
 export function hashPassword(pw) {
   const salt = crypto.randomBytes(16);
+  if (approvedHashing()) {
+    const hash = crypto.pbkdf2Sync(String(pw), salt, PBKDF2_ITER, 32, "sha256");
+    return `pbkdf2-sha256$${PBKDF2_ITER}$${salt.toString("hex")}$${hash.toString("hex")}`;
+  }
   const hash = crypto.scryptSync(String(pw), salt, 32, { N: 16384, r: 8, p: 1 });
   return `scrypt$${salt.toString("hex")}$${hash.toString("hex")}`;
 }
 
 export function checkPassword(pw, stored) {
-  const [kind, salt, hash] = String(stored ?? "").split("$");
-  if (kind !== "scrypt" || !salt || !hash) return false;
-  const got = crypto.scryptSync(String(pw), Buffer.from(salt, "hex"), 32, { N: 16384, r: 8, p: 1 });
-  const want = Buffer.from(hash, "hex");
+  const parts = String(stored ?? "").split("$");
+  let got;
+  let want;
+  try {
+    if (parts[0] === "pbkdf2-sha256" && parts.length === 4) {
+      const iter = Number(parts[1]);
+      if (!Number.isInteger(iter) || iter < 1000 || iter > 10_000_000) return false;
+      want = Buffer.from(parts[3], "hex");
+      got = crypto.pbkdf2Sync(String(pw), Buffer.from(parts[2], "hex"), iter, want.length || 32, "sha256");
+    } else if (parts[0] === "scrypt" && parts.length === 3) {
+      want = Buffer.from(parts[2], "hex");
+      got = crypto.scryptSync(String(pw), Buffer.from(parts[1], "hex"), 32, { N: 16384, r: 8, p: 1 });
+    } else return false;
+  } catch {
+    // e.g. an scrypt hash on a FIPS-only system: an administrator sets a new password.
+    return false;
+  }
   return want.length === got.length && crypto.timingSafeEqual(got, want);
+}
+
+export function needsRehash(stored) {
+  const parts = String(stored ?? "").split("$");
+  if (!approvedHashing()) return false;
+  return parts[0] !== "pbkdf2-sha256" || Number(parts[1]) < PBKDF2_ITER;
 }
 
 // Password rules follow NIST SP 800-63B (which the CJIS Security Policy
@@ -154,7 +185,9 @@ function userFromRequest(req) {
 }
 
 // Wrong passwords, lockout and the audit entry for each attempt.
-const DUMMY_HASH = `scrypt$${"00".repeat(16)}$${"00".repeat(32)}`;
+// A hash of the current kind, so a check for an unknown user costs the same.
+let dummyHash = null;
+const DUMMY_HASH_OF = () => (dummyHash ??= hashPassword(crypto.randomBytes(16).toString("hex")));
 
 export function attemptLogin(username, password) {
   const u = store.all("users").find((x) => x.username.toLowerCase() === String(username ?? "").trim().toLowerCase());
@@ -162,7 +195,7 @@ export function attemptLogin(username, password) {
   const sys = { name: String(username ?? "").slice(0, 80) || "(blank)", role: "sign-in" };
   if (!u || !u.active) {
     // Same work as a real check, so timing does not reveal which usernames exist.
-    checkPassword(password, DUMMY_HASH);
+    checkPassword(password, DUMMY_HASH_OF());
     store.audit(office, sys, "auth.failed", u?.id ?? "unknown", { reason: u ? "account disabled" : "unknown user" });
     return { error: "Wrong username or password." };
   }
@@ -171,6 +204,7 @@ export function attemptLogin(username, password) {
     return { error: `Too many failed attempts. Try again after ${new Date(u.lockedUntil).toLocaleTimeString()} or ask an administrator.` };
   }
   if (!checkPassword(password, u.passwordHash)) return recordFailure(u, "wrong password");
+  if (needsRehash(u.passwordHash)) store.update("users", u.id, { passwordHash: hashPassword(password) });
   // With two-step sign-in the password alone does not sign in: a code must
   // follow (finishLogin). Failures so far are kept until the code is right.
   if (u.mfaEnabled) {
