@@ -148,3 +148,21 @@ test("the compliance report flags what is missing", () => {
   assert.equal(by["AC-2(j)"].status, "warn", "no access review yet");
   assert.ok(r.controls.filter((c) => c.status === "agency").length >= 5);
 });
+
+test("command-line virus scanner (e.g. Microsoft Defender): clean, threat, and scanner failure", async () => {
+  const scan = await import("../server/scan.js");
+  assert.deepEqual(scan.splitCommand('"C:\\Program Files\\Windows Defender\\MpCmdRun.exe" -Scan -ScanType 3 -File {file}'), ["C:\\Program Files\\Windows Defender\\MpCmdRun.exe", "-Scan", "-ScanType", "3", "-File", "{file}"]);
+  // A stand-in scanner: exit 2 and print a threat name when the marker is present.
+  const script = path.join(keyDir, "fake-scanner.cjs");
+  fs.writeFileSync(script, "const t=require('fs').readFileSync(process.argv[2],'utf8'); if (t.includes('BAD-MARKER')) { console.log('Threat : Test/Marker'); process.exit(2); } if (t.includes('CRASH')) process.exit(7); process.exit(0);");
+  process.env.NYAYA_SCAN_COMMAND = `"${process.execPath}" "${script}" {file}`;
+  try {
+    assert.deepEqual(await scan.scanBuffer(Buffer.from("fine"), "a.txt"), { clean: true, scanned: true });
+    assert.deepEqual(await scan.scanBuffer(Buffer.from("xx BAD-MARKER xx"), "b.pdf"), { clean: false, threat: "Test/Marker", scanned: true });
+    await assert.rejects(scan.scanBuffer(Buffer.from("CRASH"), "c.txt"), /the virus scanner failed \(7\)/);
+    const leftovers = fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith("nyaya-scan-"));
+    for (const d of leftovers) assert.equal(fs.readdirSync(path.join(os.tmpdir(), d)).length, 0, "scanned copies are deleted");
+  } finally {
+    delete process.env.NYAYA_SCAN_COMMAND;
+  }
+});

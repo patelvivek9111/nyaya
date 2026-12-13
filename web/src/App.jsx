@@ -272,7 +272,9 @@ export default function App() {
   useEffect(() => { if (me) api.get("/api/status").then(setStatus).catch(() => {}); }, [me?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const signOut = async () => {
-    await api.post("/api/auth/logout").catch(() => {});
+    const r = await api.post("/api/auth/logout").catch(() => null);
+    // Signed in with SSO: also sign out at the identity provider.
+    if (r?.ssoLogout) { window.location.assign(r.ssoLogout); return; }
     setCurrentUser(null);
     setMe(null);
     setCases([]);

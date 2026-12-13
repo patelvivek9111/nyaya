@@ -19,7 +19,7 @@ This plan lists:
 
 | Part | Status |
 |---|---|
-| Application security controls | **Built and tested.** 232 automated tests and an internal penetration test, with no critical, high or medium findings. |
+| Application security controls | **Built and tested.** 239 automated tests and an internal penetration test, with no critical, high or medium findings. |
 | CJIS deployment controls (HTTPS, FIPS, key manager, SIEM, backups) | **Supported in the software.** Each must be switched on in the deployment. The CJIS profile refuses to start the server until it is. |
 | Agency and organisational controls | **Not software.** Agreements, background checks, training, incident response, physical security, independent assessment. See Phases 0 and 4. |
 
@@ -53,6 +53,8 @@ NIST SP 800-53 numbering is used, which CJIS v6.0 follows.
 | **CP-9, CP-10** Backup and recovery | Scheduled full backups, still encrypted, each with a manifest of hashes. Every backup is restore-tested by decrypting every record and file. Old backups are pruned. `npm run restore` checks a backup and restores it. | `NYAYA_BACKUP_DIR`, `NYAYA_BACKUP_HOURS`, `NYAYA_BACKUP_KEEP` |
 | **SA-9, PS-7** Outside services | Under the CJIS profile, Claude and hosted transcription are **off** until the agency confirms a CJIS Security Addendum with the provider. Each office can also switch them off. Self-hosted transcription on the agency network is always allowed. | `NYAYA_OUTSIDE_SERVICES_APPROVED`, Office rules |
 | **SC-5** Denial of service | Rate limit per client address on the API. | `NYAYA_RATE_LIMIT` |
+| **IA-2, IA-8** Single sign-on | OpenID Connect with the agency's identity provider (Entra ID, Okta, Ping, Login.gov and others): authorization code flow with PKCE, state and nonce. The ID token is fully checked (signature against the provider's keys, RS256/PS256/ES256 only, issuer, audience, expiry, nonce). Multi-factor at the provider counts for Nyaya's two-step requirement; otherwise Nyaya asks for its own code. Accounts are still created by an administrator and are matched once, then bound to the provider's stable subject id. An office can turn passwords off for everyone except administrators. | `NYAYA_OIDC_ISSUER`, `NYAYA_OIDC_CLIENT_ID`, `NYAYA_OIDC_CLIENT_SECRET`, `NYAYA_OIDC_REDIRECT_URI`; Office rules |
+| **SI-3** Malicious code protection | Every uploaded file is scanned before it is stored: a ClamAV daemon, or any command-line scanner such as Microsoft Defender. A threat refuses the whole upload, is audited and raises an alert. If the scanner is unreachable, uploads are refused, not stored unscanned. | `NYAYA_CLAMAV` or `NYAYA_SCAN_COMMAND` |
 | **SI-10, SC-18** Input and browser hardening | Strict Content Security Policy. Downloads served under a sandbox policy. CSRF protection. Size limits. Safe errors with no stack traces. | built in |
 | **MP-6** Disposal | Retention schedule and legal hold. Disposal removes evidence and work product and keeps a signed manifest in the audit log. | Retention tab |
 
@@ -65,6 +67,7 @@ Setting `NYAYA_COMPLIANCE=cjis` makes the server refuse to start, with a list of
 - a key held outside the data folder;
 - audit forwarding;
 - a backup folder outside the data folder;
+- virus scanning of uploads;
 - two-step sign-in required;
 - an idle timeout of 30 minutes or less.
 
@@ -131,9 +134,16 @@ The profile also:
    - `az keyvault secret show --vault-name <vault> --name nyaya-data-key --query value -o tsv`
    - `vault kv get -field=key secret/nyaya`
 5. **SIEM.** Open a syslog-over-TLS input (RFC 5425, port 6514) and set `NYAYA_SYSLOG=tls://siem.agency.gov:6514`, plus `NYAYA_SYSLOG_CA` if a private CA is used. Keep entries at least **1 year** (CJIS AU-11). Optionally also write `NYAYA_AUDIT_EXPORT_FILE` to write-once (WORM) storage.
-6. **Alerts.** Point `NYAYA_ALERT_WEBHOOK` at the security team's incident or chat tool, with `NYAYA_ALERT_WEBHOOK_TOKEN` if needed.
-7. **Backups.** Set `NYAYA_BACKUP_DIR` to separate storage, ideally immutable and off-site. Set `NYAYA_BACKUP_KEEP` to match the agency retention schedule.
-8. **Process manager.** Run Nyaya as an unprivileged service account under systemd or similar, with the data folder readable only by that account.
+6. **Virus scanning.** Run a ClamAV daemon on the agency network with `StreamMaxLength 60M` and current signatures (freshclam). Then set `NYAYA_CLAMAV=tcp://<host>:3310`. On Windows servers, `NYAYA_SCAN_COMMAND` can call Microsoft Defender instead (example in `.env.example`).
+7. **Single sign-on.** Register Nyaya as an application ("web", confidential client) at the identity provider:
+   - Redirect URI: `https://<nyaya host>/api/auth/sso/callback`.
+   - Scopes: `openid profile email`.
+   - Require multi-factor in the provider's sign-in policy (a conditional access policy in Entra ID), ideally phishing-resistant (FIDO2 keys, PIV/CAC smart cards), so the token says so (`amr` includes `mfa`, `hwk` or `sc`).
+   - Set `NYAYA_OIDC_ISSUER`, `NYAYA_OIDC_CLIENT_ID` and `NYAYA_OIDC_CLIENT_SECRET` (held in the key manager), and `NYAYA_OIDC_REDIRECT_URI`.
+   - If the provider marks multi-factor with an `acr` value instead, list it in `NYAYA_OIDC_MFA_ACR`.
+8. **Alerts.** Point `NYAYA_ALERT_WEBHOOK` at the security team's incident or chat tool, with `NYAYA_ALERT_WEBHOOK_TOKEN` if needed.
+9. **Backups.** Set `NYAYA_BACKUP_DIR` to separate storage, ideally immutable and off-site. Set `NYAYA_BACKUP_KEEP` to match the agency retention schedule.
+10. **Process manager.** Run Nyaya as an unprivileged service account under systemd or similar, with the data folder readable only by that account.
 
 ### Phase 2: Configure Nyaya (week 4). Owner: Nyaya administrator with IT.
 
@@ -142,15 +152,16 @@ The profile also:
 3. Run `npm run setup -- --office "<Agency name>" --admin <username> --name "<Full name>" --remove-demo`.
 4. Start the server. If the CJIS profile reports anything missing, it lists exactly what.
 5. The first administrator signs in, changes the temporary password and sets up two-step sign-in.
-6. Under **Office administration**:
+6. With single sign-on: give each person their **Single sign-on identity** (usually their work email) when creating their account, and once it works, tick **Sign in with single sign-on only** under Office rules.
+7. Under **Office administration**:
    - create accounts with the least access needed;
    - set retention;
    - check the Compliance tab: every software and deployment row should read **Met**.
-7. Set `NYAYA_SIGNIN_NOTICE` to the agency's approved text. Add a breached-password list (`NYAYA_PASSWORD_BLOCKLIST`).
+8. Set `NYAYA_SIGNIN_NOTICE` to the agency's approved text. Add a breached-password list (`NYAYA_PASSWORD_BLOCKLIST`).
 
 ### Phase 3: Verify (weeks 5–6). Owners: IT, then an independent assessor.
 
-1. `npm test` (232 tests) and `npm run pentest` against a staging copy, never against live data.
+1. `npm test` (239 tests) and `npm run pentest` against a staging copy, never against live data.
 2. **Restore drill:**
    - take a backup (Compliance tab, then **Back up now**);
    - run `npm run restore -- <folder>` on a separate machine with the same key;
@@ -212,6 +223,12 @@ NYAYA_SIGNIN_NOTICE=<agency approved notice>
 NYAYA_PASSWORD_BLOCKLIST=/etc/nyaya/breached-passwords.txt
 NYAYA_INACTIVE_DAYS=90
 NYAYA_IDLE_MINUTES=30
+NYAYA_CLAMAV=tcp://clamav.agency.local:3310
+NYAYA_OIDC_ISSUER=https://login.microsoftonline.com/<tenant-id>/v2.0
+NYAYA_OIDC_CLIENT_ID=<application id>
+NYAYA_OIDC_CLIENT_SECRET=<from the key manager>
+NYAYA_OIDC_REDIRECT_URI=https://nyaya.agency.gov/api/auth/sso/callback
+NYAYA_OIDC_NAME=Agency account
 # Leave unset unless a CJIS Security Addendum covers the AI or transcription provider:
 # NYAYA_OUTSIDE_SERVICES_APPROVED=1
 ```
@@ -262,8 +279,8 @@ NYAYA_IDLE_MINUTES=30
 
 These are recommended next, though not blockers.
 
-1. **Single sign-on (SAML or OIDC)** with the agency's identity provider. It brings central onboarding and offboarding, and phishing-resistant authenticators (FIDO2 / PIV), which CJIS encourages and NIST 800-63B AAL3 requires.
-2. **Malware scanning of uploads**, for example ClamAV or the agency's scanning service (SI-3).
+1. ~~Single sign-on~~ (done: OpenID Connect). **SAML 2.0**, for identity providers without OpenID Connect, and **SCIM** provisioning, so accounts are created and removed from the directory automatically.
+2. ~~Malware scanning of uploads~~ (done: ClamAV or a command-line scanner).
 3. **Per-case encryption keys**, so disposal also destroys the case's key (crypto-erase).
 4. **CJI labelling** of cases and documents, and export controls by label.
 5. **More than one server:** move pending two-step sign-ins and rate-limit counters to a shared store.
@@ -280,6 +297,8 @@ These are recommended next, though not blockers.
 - [ ] Data key in a key manager or HSM; no `data/nyaya.key`
 - [ ] SIEM receiving entries; 1-year retention set
 - [ ] Alerts reaching the security team
+- [ ] Virus scanner answering (Compliance tab: "Virus and malware scanning" Met); signatures updating daily
+- [ ] Single sign-on working with provider multi-factor; Office rules set to single sign-on only
 - [ ] Backups to separate storage; restore drill passed
 - [ ] `NYAYA_COMPLIANCE=cjis` set; the server starts; every software and deployment row on the Compliance tab reads Met
 - [ ] Demo offices removed; real accounts created with least privilege; the administrator has two-step sign-in
