@@ -4,7 +4,9 @@
 // - A session is a random token in an HttpOnly, SameSite=Strict cookie; only
 //   its SHA-256 is stored. Sessions end after 12 hours, or 30 minutes idle
 //   (CJIS Security Policy session lock; NYAYA_IDLE_MINUTES can shorten it).
-// - Five wrong passwords lock the account for 15 minutes.
+// - Five wrong passwords or two-step codes lock the account for 15 minutes.
+// - Two-step sign-in (mfa.js): with it on, a correct password only earns a
+//   short-lived ticket; the session starts after the authenticator code.
 // - Every request runs with its user in AsyncLocalStorage, so record lookups
 //   (need() in index.js) can refuse anything outside the user's office or
 //   cases without every route repeating the check.
@@ -12,6 +14,7 @@ import crypto from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import * as store from "./store.js";
+import * as mfa from "./mfa.js";
 
 export const COOKIE = "nyaya_session";
 const ABSOLUTE_MS = 12 * 3600e3;
@@ -97,7 +100,7 @@ function parseCookies(header = "") {
 export function publicUser(u) {
   if (!u) return null;
   const office = store.get("offices", u.officeId);
-  return { id: u.id, username: u.username, name: u.name, role: u.role, admin: !!u.admin, officeId: u.officeId, office: office ? { id: office.id, name: office.name, demo: !!office.demo, settings: office.settings } : null, mustChangePassword: !!u.mustChangePassword };
+  return { id: u.id, username: u.username, name: u.name, role: u.role, admin: !!u.admin, officeId: u.officeId, office: office ? { id: office.id, name: office.name, demo: !!office.demo, settings: office.settings } : null, mustChangePassword: !!u.mustChangePassword, mfaEnabled: !!u.mfaEnabled, mfaRequired: mfa.requiredFor(office), mfaRecoveryLeft: u.mfaEnabled ? (u.mfaRecovery ?? []).length : null, gate: gateFor(u) };
 }
 
 export function startSession(res, user, req) {
@@ -123,6 +126,11 @@ export function sessionIdOf(req) {
 }
 
 export const sessionLive = (s, now = Date.now()) => now <= s.expiresAt && now - s.lastSeen <= IDLE_MS;
+
+// Every session of this person except the one making the request.
+export function endOtherSessions(userId, keepId) {
+  store.remove("sessions", (s) => s.userId === userId && s.id !== keepId);
+}
 
 export function endAllSessions(userId) {
   store.remove("sessions", (s) => s.userId === userId);
@@ -160,18 +168,46 @@ export function attemptLogin(username, password) {
   }
   if (u.lockedUntil && Date.now() < u.lockedUntil) {
     store.audit(office, { name: u.name, role: u.role }, "auth.failed", u.id, { reason: "account locked" });
-    return { error: `Too many wrong passwords. Try again after ${new Date(u.lockedUntil).toLocaleTimeString()} or ask an administrator.` };
+    return { error: `Too many failed attempts. Try again after ${new Date(u.lockedUntil).toLocaleTimeString()} or ask an administrator.` };
   }
-  if (!checkPassword(password, u.passwordHash)) {
-    const fails = (u.failedLogins ?? 0) + 1;
-    const locked = fails >= MAX_FAILS;
-    store.update("users", u.id, { failedLogins: locked ? 0 : fails, lockedUntil: locked ? Date.now() + LOCK_MS : null });
-    store.audit(office, { name: u.name, role: u.role }, locked ? "auth.locked" : "auth.failed", u.id, { reason: "wrong password", attempts: fails });
-    return { error: locked ? "Too many wrong passwords. The account is locked for 15 minutes." : "Wrong username or password." };
+  if (!checkPassword(password, u.passwordHash)) return recordFailure(u, "wrong password");
+  // With two-step sign-in the password alone does not sign in: a code must
+  // follow (finishLogin). Failures so far are kept until the code is right.
+  if (u.mfaEnabled) {
+    store.audit(office, { name: u.name, role: u.role }, "auth.password_ok", u.id, { next: "two-step code" });
+    return { user: u, mfa: true };
   }
+  return finishLogin(u, null);
+}
+
+// A wrong password or code. MAX_FAILS in a row lock the account.
+export function recordFailure(u, reason) {
+  const fails = (u.failedLogins ?? 0) + 1;
+  const locked = fails >= MAX_FAILS;
+  store.update("users", u.id, { failedLogins: locked ? 0 : fails, lockedUntil: locked ? Date.now() + LOCK_MS : null });
+  store.audit(`office:${u.officeId}`, { name: u.name, role: u.role }, locked ? "auth.locked" : "auth.failed", u.id, { reason, attempts: fails });
+  if (locked) mfa.endTicketsFor(u.id);
+  return { error: locked ? "Too many failed attempts. The account is locked for 15 minutes." : reason === "wrong password" ? "Wrong username or password." : "That code is not right. Check your authenticator app and try again." };
+}
+
+export function isLocked(u) {
+  return !!(u.lockedUntil && Date.now() < u.lockedUntil);
+}
+
+// The sign-in succeeded (password, plus a code when two-step is on).
+export function finishLogin(u, method) {
   store.update("users", u.id, { failedLogins: 0, lockedUntil: null, lastLoginAt: new Date().toISOString() });
-  store.audit(office, { name: u.name, role: u.role }, "auth.signed_in", u.id, {});
+  store.audit(`office:${u.officeId}`, { name: u.name, role: u.role }, "auth.signed_in", u.id, method ? { twoStep: method } : {});
   return { user: u };
+}
+
+// What a signed-in person must do before using anything else: replace a
+// temporary password, then set up two-step sign-in if the office requires it.
+export function gateFor(u) {
+  if (!u) return null;
+  if (u.mustChangePassword) return "password";
+  if (!u.mfaEnabled && mfa.requiredFor(store.get("offices", u.officeId))) return "mfa";
+  return null;
 }
 
 // Express middleware: attaches req.user and runs the rest of the request
