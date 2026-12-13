@@ -197,11 +197,15 @@ test("sign-in, office isolation and per-case access", async () => {
   // Wrong passwords lock the account.
   for (let i = 0; i < 5; i++) await fetch(`${BASE}/api/auth/login`, { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "nyaya" }, body: JSON.stringify({ username: "sliu", password: "wrong" }) });
   const locked = await fetch(`${BASE}/api/auth/login`, { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "nyaya" }, body: JSON.stringify({ username: "sliu", password: "nyaya-demo-2026" }) });
-  assert.equal(locked.status, 401);
-  assert.match((await locked.json()).error, /too many wrong passwords/i);
-  // An administrator unlocks it and creates an account with a temporary password.
+  // Even the right password is refused now: the username is paused and the account locked.
+  assert.equal(locked.status, 429);
+  assert.match((await locked.json()).error, /too many failed sign-ins/i);
+  assert.equal((await call("GET", "/api/admin/users", null, SUP)).data.find((u) => u.username === "sliu").locked, true);
+  // An administrator unlocks it (which also lifts the pause) and creates an account with a temporary password.
   assert.equal((await call("PATCH", "/api/admin/users/USR-sliu", { unlock: true })).status, 403, "only administrators");
   assert.equal((await call("PATCH", "/api/admin/users/USR-sliu", { unlock: true }, SUP)).status, 200);
+  const back = await fetch(`${BASE}/api/auth/login`, { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "nyaya" }, body: JSON.stringify({ username: "sliu", password: "nyaya-demo-2026" }) });
+  assert.equal(back.status, 200, "signs in straight after the unlock");
   const nu = await call("POST", "/api/admin/users", { username: "newdda", name: "N. Ew", role: "Deputy District Attorney", password: "temporary-pass-123" }, SUP);
   assert.equal(nu.status, 200, JSON.stringify(nu.data));
   const login = await fetch(`${BASE}/api/auth/login`, { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "nyaya" }, body: JSON.stringify({ username: "newdda", password: "temporary-pass-123" }) });

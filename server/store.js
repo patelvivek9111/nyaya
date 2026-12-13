@@ -262,6 +262,16 @@ export function flush() {
   if (sql && db) save();
 }
 
+// Write anything outstanding and close the database file (tests, and so
+// Windows can delete or replace the file afterwards).
+export function close() {
+  if (sql?.isOpen) {
+    if (db) save();
+    sql.close();
+  }
+  if (pending) { clearTimeout(pending); pending = null; }
+}
+
 export function isEmpty() {
   // A new installation: no cases and no offices (setup creates an office first).
   return db.cases.length === 0 && db.offices.length === 0;
