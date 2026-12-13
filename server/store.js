@@ -14,6 +14,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { execFileSync } from "node:child_process";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.NYAYA_DATA_DIR ? path.resolve(process.env.NYAYA_DATA_DIR) : path.resolve(here, "..", "data");
@@ -49,17 +50,68 @@ const written = new Map(); // `${collection}\u0000${id}` -> JSON last written
 // ---------------------------------------------------------------------------
 // Encryption
 
+export function parseKey(raw, name = "NYAYA_DATA_KEY") {
+  const s = String(raw ?? "").trim();
+  const k = /^[0-9a-f]{64}$/i.test(s) ? Buffer.from(s, "hex") : Buffer.from(s, "base64");
+  if (k.length !== 32) throw new Error(`${name} must be 32 bytes, as 64 hex characters or base64.`);
+  return k;
+}
+
+// Runs a key command (e.g. a cloud key manager's CLI) and returns its output.
+// The command line is split on spaces; arguments cannot contain spaces.
+function runKeyCommand(cmd, name) {
+  const [exe, ...args] = String(cmd).trim().split(/\s+/);
+  try {
+    return execFileSync(exe, args, { encoding: "utf8", timeout: 30000, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, shell: process.platform === "win32" && !/\.(exe|com)$/i.test(exe) });
+  } catch (err) {
+    throw new Error(`${name} failed: ${String(err.stderr || err.message).trim().slice(0, 300)}`);
+  }
+}
+
+// Where the key comes from, in order of preference:
+//   NYAYA_DATA_KEY_COMMAND  a command that prints the key: a key manager (AWS
+//                           KMS, Azure Key Vault, Google Cloud KMS, HashiCorp
+//                           Vault) or an HSM client. The key is never on disk.
+//   NYAYA_DATA_KEY_FILE     a file outside the data folder (e.g. a mounted secret).
+//   NYAYA_DATA_KEY          the environment.
+//   data/nyaya.key          created automatically: for trying Nyaya only.
+export function keyLocation() {
+  if (process.env.NYAYA_DATA_KEY_COMMAND) return { source: "key command", external: true };
+  if (process.env.NYAYA_DATA_KEY_FILE) {
+    const f = path.resolve(process.env.NYAYA_DATA_KEY_FILE);
+    const inside = f.startsWith(DATA_DIR + path.sep);
+    return { source: "key file outside the data folder", external: !inside, problem: inside ? "NYAYA_DATA_KEY_FILE is inside the data folder." : null };
+  }
+  if (process.env.NYAYA_DATA_KEY?.trim()) return { source: "environment", external: true };
+  return { source: "key file in the data folder", external: false };
+}
+
 function loadKey() {
+  if (process.env.NYAYA_DATA_KEY_COMMAND) {
+    keySource = "key command";
+    return parseKey(runKeyCommand(process.env.NYAYA_DATA_KEY_COMMAND, "NYAYA_DATA_KEY_COMMAND"), "The output of NYAYA_DATA_KEY_COMMAND");
+  }
+  if (process.env.NYAYA_DATA_KEY_FILE) {
+    keySource = "key file outside the data folder";
+    return parseKey(fs.readFileSync(path.resolve(process.env.NYAYA_DATA_KEY_FILE), "utf8"), "NYAYA_DATA_KEY_FILE");
+  }
   const raw = process.env.NYAYA_DATA_KEY?.trim();
   if (raw) {
-    const k = /^[0-9a-f]{64}$/i.test(raw) ? Buffer.from(raw, "hex") : Buffer.from(raw, "base64");
-    if (k.length !== 32) throw new Error("NYAYA_DATA_KEY must be 32 bytes, as 64 hex characters or base64.");
     keySource = "environment";
-    return k;
+    return parseKey(raw);
   }
   if (!fs.existsSync(KEY_FILE)) fs.writeFileSync(KEY_FILE, crypto.randomBytes(32).toString("hex"), { mode: 0o600 });
   keySource = "key file";
   return Buffer.from(fs.readFileSync(KEY_FILE, "utf8").trim(), "hex");
+}
+
+// A new key, from NYAYA_NEW_DATA_KEY_COMMAND, NYAYA_NEW_DATA_KEY_FILE or
+// NYAYA_NEW_DATA_KEY (for rotation).
+export function loadNewKey() {
+  if (process.env.NYAYA_NEW_DATA_KEY_COMMAND) return parseKey(runKeyCommand(process.env.NYAYA_NEW_DATA_KEY_COMMAND, "NYAYA_NEW_DATA_KEY_COMMAND"), "The new key");
+  if (process.env.NYAYA_NEW_DATA_KEY_FILE) return parseKey(fs.readFileSync(path.resolve(process.env.NYAYA_NEW_DATA_KEY_FILE), "utf8"), "NYAYA_NEW_DATA_KEY_FILE");
+  if (process.env.NYAYA_NEW_DATA_KEY) return parseKey(process.env.NYAYA_NEW_DATA_KEY, "NYAYA_NEW_DATA_KEY");
+  return null;
 }
 
 const MAGIC = Buffer.from("NYENC1");
@@ -111,7 +163,7 @@ function encryptLegacyFiles() {
 }
 
 export function encryptionStatus() {
-  return { records: "AES-256-GCM", files: "AES-256-GCM", key: keySource, database: "SQLite" };
+  return { records: "AES-256-GCM", files: "AES-256-GCM", key: keySource, database: "SQLite", fips: crypto.getFips() === 1 };
 }
 
 // ---------------------------------------------------------------------------
@@ -205,6 +257,78 @@ export function reset() {
 export function backup(to) {
   sql.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   fs.copyFileSync(DB_FILE, to);
+}
+
+// A complete backup in a new folder: the database, every evidence file and
+// the audit head, all still encrypted, plus a manifest of SHA-256 hashes.
+// Returns the manifest.
+export function fullBackup(dir) {
+  flush();
+  sql.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  fs.mkdirSync(path.join(dir, "files"), { recursive: true });
+  const hash = (f) => crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex");
+  const manifest = { format: "nyaya-backup-1", at: new Date().toISOString(), files: {} };
+  fs.copyFileSync(DB_FILE, path.join(dir, "nyaya.db"));
+  manifest.files["nyaya.db"] = hash(path.join(dir, "nyaya.db"));
+  if (fs.existsSync(HEAD_PATH)) { fs.copyFileSync(HEAD_PATH, path.join(dir, "audit-head.json")); manifest.files["audit-head.json"] = hash(HEAD_PATH); }
+  for (const f of fs.readdirSync(FILES_DIR)) {
+    fs.copyFileSync(path.join(FILES_DIR, f), path.join(dir, "files", f));
+    manifest.files[`files/${f}`] = hash(path.join(dir, "files", f));
+  }
+  manifest.records = sql.prepare("SELECT COUNT(*) AS n FROM records").get().n;
+  fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest, null, 1));
+  return manifest;
+}
+
+// A restore test without touching live data: checks every file against the
+// manifest and decrypts every record and every evidence file in the backup
+// with the current key.
+export function verifyBackup(dir) {
+  const manifest = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8"));
+  for (const [name, want] of Object.entries(manifest.files)) {
+    const got = crypto.createHash("sha256").update(fs.readFileSync(path.join(dir, name))).digest("hex");
+    if (got !== want) throw new Error(`${name} does not match the backup manifest.`);
+  }
+  const copy = new DatabaseSync(path.join(dir, "nyaya.db"), { readOnly: true });
+  try {
+    const check = copy.prepare("SELECT data FROM meta WHERE k = 'keycheck'").get();
+    if (check) open(check.data);
+    let n = 0;
+    for (const row of copy.prepare("SELECT data FROM records").iterate()) { open(row.data); n += 1; }
+    if (n !== manifest.records) throw new Error(`The backup has ${n} records; the manifest says ${manifest.records}.`);
+    for (const name of Object.keys(manifest.files).filter((f) => f.startsWith("files/"))) decrypt(fs.readFileSync(path.join(dir, name)));
+    return { ok: true, records: n, files: Object.keys(manifest.files).filter((f) => f.startsWith("files/")).length };
+  } finally {
+    copy.close();
+  }
+}
+
+// Key rotation: re-encrypts every record, the key check and every evidence
+// file with a new key, in place. Run with the server stopped, after a backup.
+export function rekey(newKey) {
+  load();
+  const old = key;
+  const rows = sql.prepare("SELECT n, data FROM records").all();
+  const metaRows = sql.prepare("SELECT k, data FROM meta").all();
+  const files = fs.readdirSync(FILES_DIR);
+  const plainFiles = files.map((f) => [f, decrypt(fs.readFileSync(path.join(FILES_DIR, f)))]);
+  const plainRows = rows.map((r) => [r.n, decrypt(Buffer.from(r.data))]);
+  const plainMeta = metaRows.map((r) => [r.k, decrypt(Buffer.from(r.data))]);
+  key = newKey;
+  try {
+    sql.exec("BEGIN");
+    const upd = sql.prepare("UPDATE records SET data = ? WHERE n = ?");
+    for (const [n, plain] of plainRows) upd.run(encrypt(plain), n);
+    const updMeta = sql.prepare("UPDATE meta SET data = ? WHERE k = ?");
+    for (const [k, plain] of plainMeta) updMeta.run(encrypt(plain), k);
+    sql.exec("COMMIT");
+  } catch (err) {
+    sql.exec("ROLLBACK");
+    key = old;
+    throw err;
+  }
+  for (const [f, plain] of plainFiles) fs.writeFileSync(path.join(FILES_DIR, f), encrypt(plain));
+  return { records: plainRows.length, files: plainFiles.length };
 }
 
 let pending = null;
@@ -382,8 +506,15 @@ export function audit(caseId, actor, action, target, detail = {}, { persist = tr
   db.audit.push(e);
   chain(e);
   if (persist) save();
+  for (const fn of auditListeners) {
+    try { fn(e); } catch (err) { console.error("audit listener failed:", err.message); }
+  }
   return e;
 }
+
+// Called with every new audit entry (forwarding to a SIEM, security alerts).
+const auditListeners = [];
+export function onAudit(fn) { auditListeners.push(fn); }
 
 export function verifyAudit() {
   let prevHash = GENESIS;

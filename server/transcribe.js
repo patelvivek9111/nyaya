@@ -14,6 +14,7 @@
 // The result is timecoded text ("[00:01:23] words"), one passage per segment.
 // Speakers are not identified; a person can attach a corrected transcript.
 import path from "node:path";
+import { outsideServicesAllowed } from "./compliance.js";
 
 export const MEDIA = new Set([".mp3", ".wav", ".m4a", ".mp4", ".mov", ".webm", ".ogg", ".flac", ".mpeg", ".mpga", ".avi"]);
 
@@ -22,6 +23,8 @@ export function transcribeStatus() {
   if (!url) return { configured: false, reason: "No transcription service is set up (NYAYA_TRANSCRIBE_URL)." };
   let host = "";
   try { host = new URL(url).host; } catch { return { configured: false, reason: "NYAYA_TRANSCRIBE_URL is not a valid URL." }; }
+  const gate = outsideServicesAllowed(host);
+  if (!gate.allowed) return { configured: false, reason: gate.reason };
   return { configured: true, host, model: process.env.NYAYA_TRANSCRIBE_MODEL || "whisper-1" };
 }
 
