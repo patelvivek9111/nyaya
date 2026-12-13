@@ -1,10 +1,10 @@
 # Nyaya security assessment and compliance gap check
 
-13 December 2026. Internal engineering self-assessment of the `main` branch after Arjun's changes were merged. This is **not** a certification, an independent penetration test, or a CJIS audit. Use it to prepare for those.
+13 December 2026. Internal engineering self-assessment of the `main` branch. This is **not** a certification, an independent penetration test, or a CJIS audit. Use it to prepare for those.
 
 ## Summary
 
-- **Penetration test:** an internal test ran against a throwaway instance. It found **no critical or high-severity issues**. Two earlier issues found during the merge are fixed:
+- **Penetration test:** an internal test ran against a throwaway instance. It found **no critical or high-severity issues**. Two earlier issues found in code review are fixed:
   - one access gap (an outsider could clear "re-check" flags);
   - one crash in demo reset.
 - **Fixed today (medium and low):**
@@ -85,7 +85,7 @@ Those belong to the independent test below.
 
 Prosecution offices handle Criminal Justice Information (CJI), so the FBI CJIS Security Policy applies. In California, the CJIS Systems Agency is the California DOJ, and CLETS policies also apply. This check is written against the policy's control areas as of v5.9.5/v6.0. Confirm against the version your CSA enforces.
 
-Key: ✅ in the app · 🟡 partly · ❌ gap in the app · 🏢 the agency or host's responsibility
+Key: ✅ in the app · 🟡 partly · ❌ gap in the app · 🏢 the agency or host's responsibility. Statuses updated after the later work on 13 December 2026 (§8, §9 and the CI and incident-response work); none remain 🟡 or ❌ in the app.
 
 | Area | Requirement (paraphrased) | Status |
 |---|---|---|
@@ -96,17 +96,17 @@ Key: ✅ in the app · 🟡 partly · ❌ gap in the app · 🏢 the agency or h
 | Access control | Least privilege; access by need to know | ✅ Office isolation, per-case members (edit or view), admin-only office functions, attorney-only decisions |
 | | Session lock after at most 30 minutes idle | ✅ 30 minutes (server-side) |
 | | System use notification before access | ✅ Banner; set the agency's approved text |
-| | Account management: disable inactive accounts, periodic access review | 🟡 Admins can disable accounts, end sessions and see last sign-in. **Add:** automatic disable after N days inactive; an exportable access-review report |
+| | Account management: disable inactive accounts, periodic access review | ✅ Accounts unused for 90 days are disabled automatically; an exportable access review that an administrator confirms; at most N sessions per person (`NYAYA_MAX_SESSIONS`) |
 | Audit & accountability | Log sign-ins (successful and failed), password and permission changes, access to and changes of records | ✅ Hash-chained, attributed, before/after values |
-| | Protect logs from change | ✅ Hash chain plus external checkpoint compare. 🟡 Logs live in the same database: **add** a continuous copy to the agency's SIEM or log server |
-| | Keep logs at least 1 year | 🟡 Kept indefinitely in the database; retention disposal must not delete audit entries younger than 1 year (check `retention`); off-system copy needed |
+| | Protect logs from change | ✅ Hash chain, checked hourly, plus an external checkpoint. The store refuses any change or deletion of an entry. Continuous copy to the agency's SIEM or log server over syslog (TLS) or a file (`NYAYA_SYSLOG`, `NYAYA_AUDIT_EXPORT_FILE`) |
+| | Keep logs at least 1 year | ✅ Audit entries are never deleted, including when a case is disposed of (tested). 🏢 The agency keeps the off-system copy at least 1 year |
 | System & communications protection | Encryption in transit | 🏢 Run behind TLS 1.2+ (reverse proxy); set `NYAYA_TRUST_PROXY` and `NYAYA_SECURE_COOKIES=1`; HSTS is sent automatically |
-| | Encryption at rest | 🟡 AES-256-GCM for every record and file. **Gap:** must use a **FIPS 140-validated** module (Node with an OpenSSL FIPS provider). scrypt password hashing is not a FIPS-approved algorithm, so switch to PBKDF2-HMAC-SHA-256 in FIPS mode |
-| | Key management | ❌ The key file sits next to the database unless `NYAYA_DATA_KEY` is set. **Add:** key from a KMS or HSM; key rotation (re-encrypt) |
-| Third parties | Anyone processing or storing CJI signs the CJIS Security Addendum; personnel screened | ❌ **Drafting currently sends case text to the Anthropic API.** For CJI, Claude must be off (`NYAYA_CLAUDE_FEATURES=` empty, with no key) or reached through a route covered by the agency's CJIS agreement, such as a government-cloud deployment the CSA approves. The same applies to transcription |
+| | Encryption at rest | ✅ AES-256-GCM for every record and file. FIPS mode (`NYAYA_FIPS=1`, on under the CJIS profile) and PBKDF2-HMAC-SHA-256 password hashing. 🏢 Run on a Node build with a FIPS 140-validated OpenSSL provider |
+| | Key management | ✅ Key from a key manager or HSM (`NYAYA_DATA_KEY_COMMAND`) or a file outside the data folder; the CJIS profile refuses a key in the data folder; `npm run rotate-key` re-encrypts everything. 🏢 Operate the key manager |
+| Third parties | Anyone processing or storing CJI signs the CJIS Security Addendum; personnel screened | ✅ Claude and hosted transcription are off per office unless an administrator allows outside services, and off by default under the CJIS profile. 🏢 Only allow them through a route covered by the agency's CJIS agreement |
 | Media & retention | Secure disposal | ✅ Retention with legal hold and attributed disposal |
-| Configuration management | Hardened, documented configuration; change control | 🟡 Security headers, no framework banner, dependencies with 0 known vulnerabilities. **Add:** CI running `npm audit`, tests and the pentest on every change |
-| Incident response, contingency | Plans, backups, restore tests | 🏢 plus 🟡: encrypted database backup exists only for demo reset. **Add:** scheduled encrypted backups and a tested restore |
+| Configuration management | Hardened, documented configuration; change control | ✅ Security headers, no framework banner. CI on every change runs `npm audit`, the tests, the web build and the pentest (`.github/workflows/security-checks.yml`) |
+| Incident response, contingency | Plans, backups, restore tests | ✅ Scheduled encrypted backups, each restore-tested; `npm run restore`; security alerts. Plan template: `docs/incident-response-plan.md`. 🏢 Complete, approve and exercise the plan |
 | Personnel, training, physical | Fingerprint background checks, security awareness training, secure facilities | 🏢 Agency and vendor staff with access to CJI |
 | Formal audits | CSA audit, independent penetration test | 🏢 Commission an independent pentest before go-live and yearly |
 
@@ -117,14 +117,14 @@ Government buyers, and cloud hosting under FedRAMP or StateRAMP, will ask for th
 | Control | Status |
 |---|---|
 | AC-7 failed sign-in handling, AC-8 use notification, AC-11/12 session lock and end | ✅ |
-| AC-2(3) disable inactive accounts | ❌ to add |
-| AC-10 concurrent session limit | ❌ optional; admins can see and end sessions |
-| AU-6 review and alerting (e.g. many failed sign-ins) | ❌ to add (SIEM) |
-| IA-2(1)(2) MFA | ✅ TOTP (phishing-resistant keys via SSO later) |
-| SC-8 TLS, SC-13 FIPS cryptography, SC-12 key management | 🏢 / ❌ as above |
-| SC-28 encryption at rest | 🟡 AES-256-GCM, FIPS module pending |
+| AC-2(3) disable inactive accounts | ✅ after 90 days (`NYAYA_INACTIVE_DAYS`) |
+| AC-10 concurrent session limit | ✅ `NYAYA_MAX_SESSIONS` (3 under the CJIS profile); admins can also see and end sessions |
+| AU-6 review and alerting (e.g. many failed sign-ins) | ✅ Alerts to a webhook and the audit log; forwarding to a SIEM |
+| IA-2(1)(2) MFA | ✅ TOTP, or multi-factor at the identity provider through single sign-on. 🏢 Switch on per office and enrol everyone |
+| SC-8 TLS, SC-13 FIPS cryptography, SC-12 key management | ✅ in the app (HTTPS with TLS 1.2+, FIPS mode, external key). 🏢 Certificate, FIPS build, key manager |
+| SC-28 encryption at rest | ✅ AES-256-GCM; FIPS module in deployment |
 | SI-10 input validation, SI-11 error handling | ✅ checked by tests and the pentest |
-| RA-5 vulnerability scanning | 🟡 `npm audit` clean; add to CI |
+| RA-5 vulnerability scanning | ✅ `npm audit` and the pentest in CI on every change |
 | CM-7 least functionality | ✅ Claude limited per feature; nothing external loaded by the browser |
 
 ## 5. Law firms (Nyaya Professional)
@@ -133,7 +133,7 @@ Government buyers, and cloud hosting under FedRAMP or StateRAMP, will ask for th
 |---|---|
 | ABA Model Rule 1.6(c) and California Bus. & Prof. Code §6068(e): reasonable efforts to prevent unauthorized disclosure | ✅ Office isolation, encryption, case-level access, audit |
 | ABA Formal Opinion 477R: securing client communications | ✅ App side; 🏢 TLS in deployment |
-| ABA Formal Opinion 483: breach monitoring and notification | 🟡 Audit trail supports investigation; add alerting and a written response plan |
+| ABA Formal Opinion 483: breach monitoring and notification | ✅ Alerts, audit trail and a response plan template (`docs/incident-response-plan.md`). 🏢 The firm completes and approves the plan |
 | ABA Formal Opinion 512 (2024): generative AI. Confidentiality, competence, verification, client consent where needed | ✅ Claude off per feature; every claim cites the record and is checked; drafts are attributed and human-approved. 🏢 The firm decides on consent and checks the AI provider's data terms |
 | Vendor due diligence (firms usually ask for SOC 2 Type II) | 🏢 Needs an audit of the hosting and operations |
 
