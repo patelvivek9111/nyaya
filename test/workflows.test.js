@@ -54,7 +54,11 @@ before(async () => {
   hale = (await call("GET", "/api/cases")).data.find((c) => c.mode === "prosecution");
 });
 
-after(() => { server?.kill(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+after(async () => {
+  // Wait for the server to exit so Windows releases the database file.
+  if (server && server.exitCode == null) await new Promise((r) => { server.once("exit", r); server.kill(); });
+  fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
 
 test("incoming documents: checked, reviewed with history, archived and back, response drafted", async () => {
   const motion = "Defense motion to suppress.\n\nLinda Park told officers she saw a tall man in an orange hunting jacket leave the house. Officer Reyes arrived at 2114 hours. Mr. Hale was stopped without any description matching him. Under People v. Smith, 12 Cal. 4th 345, the detention was unlawful.";

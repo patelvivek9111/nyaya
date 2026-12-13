@@ -35,9 +35,10 @@ before(async () => {
   });
 });
 
-after(() => {
-  server?.kill();
-  fs.rmSync(dataDir, { recursive: true, force: true });
+after(async () => {
+  // Wait for the server to exit so Windows releases the database file.
+  if (server && server.exitCode == null) await new Promise((r) => { server.once("exit", r); server.kill(); });
+  fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 test("work product lifecycle: create, save, conflict, check, restore, finalise, export, audit", async () => {
