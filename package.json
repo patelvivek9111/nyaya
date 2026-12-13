@@ -31,7 +31,8 @@
     "lucide-react": "^1.81.0",
     "mammoth": "^1.13.0",
     "multer": "^2.5.0",
-    "pdf-parse": "^1.1.1"
+    "pdf-parse": "^1.1.1",
+    "qrcode-generator": "2.0.4"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^6.3.1",

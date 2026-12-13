@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { SUP, signIn, as } from "./helpers.js";
+import { hotp, base32Decode, stepAt } from "../server/mfa.js";
 
 const PORT = 9000 + Math.floor(Math.random() * 100);
 const BASE = `http://localhost:${PORT}`;
@@ -36,6 +37,22 @@ const jsonCall = async (method, url, body, who) => {
   return { status: res.status, data: await res.json() };
 };
 
+// A new administrator's first sign-in: replace the temporary password, then set
+// up two-step sign-in (real offices require it). Until then the server refuses
+// everything else.
+async function readyAdmin(password) {
+  await signIn(BASE, ADMIN, password);
+  const gated = await jsonCall("GET", "/api/cases", null, ADMIN);
+  assert.equal(gated.status, 403);
+  assert.equal(gated.data.gate, "password");
+  const pw = await jsonCall("POST", "/api/auth/password", { current: password, next: "riverbend-harbor-key-42" }, ADMIN);
+  assert.equal(pw.status, 200, JSON.stringify(pw.data));
+  assert.equal((await jsonCall("GET", "/api/cases", null, ADMIN)).data.gate, "mfa", "a real office requires two-step sign-in");
+  const s = await jsonCall("POST", "/api/auth/mfa/setup", {}, ADMIN);
+  const e = await jsonCall("POST", "/api/auth/mfa/enable", { code: hotp(base32Decode(s.data.secret.replace(/\s/g, "")), stepAt()) }, ADMIN);
+  assert.equal(e.status, 200, JSON.stringify(e.data));
+}
+
 after(() => { if (server && server.exitCode === null) server.kill(); for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
 
 test("a new installation set up by command has no demo data", async () => {
@@ -52,6 +69,7 @@ test("a new installation set up by command has no demo data", async () => {
     assert.equal(me.status, 200);
     assert.equal(me.data.mustChangePassword, true);
     assert.equal(me.data.admin, true);
+    await readyAdmin(password);
     const cases = await jsonCall("GET", "/api/cases", null, ADMIN);
     assert.deepEqual(cases.data, []);
     // Setup refuses to run while the server is up.
@@ -72,7 +90,7 @@ test("a real office's administrator removes the demo offices", async () => {
     // Demo admins cannot remove demo offices, nor reset data now a real office exists.
     assert.equal((await jsonCall("POST", "/api/admin/demo/remove", { confirm: "remove demo" }, SUP)).status, 403);
     assert.equal((await jsonCall("POST", "/api/admin/reseed", {}, SUP)).status, 403);
-    await signIn(BASE, ADMIN, password);
+    await readyAdmin(password);
     const info = await jsonCall("GET", "/api/admin/demo", null, ADMIN);
     assert.equal(info.data.canRemove, true);
     assert.equal(info.data.offices.length, 2);
