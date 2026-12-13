@@ -8,6 +8,7 @@
 // is why it is a command and not a page: nobody can do it through the web.
 import * as store from "./store.js";
 import { createOffice, removeDemoOffices } from "./offices.js";
+import { refuseIfRunning } from "./ops.js";
 
 const args = process.argv.slice(2);
 const opt = (k) => { const i = args.indexOf(`--${k}`); return i >= 0 ? args[i + 1] : undefined; };
@@ -20,12 +21,8 @@ Stop the Nyaya server first.`);
   process.exit(1);
 };
 
-const port = Number(process.env.PORT || 8787);
-try {
-  await fetch(`http://127.0.0.1:${port}/api/status`, { signal: AbortSignal.timeout(1500) });
-  console.error(`Nyaya is running on port ${port}. Stop it first, then run setup again.`);
-  process.exit(1);
-} catch { /* not running: good */ }
+await refuseIfRunning("setup");
+
 
 if (!args.length || (!opt("office") && !args.includes("--remove-demo"))) usage();
 

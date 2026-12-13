@@ -2,7 +2,7 @@
   "name": "nyaya",
   "version": "0.1.0",
   "private": true,
-  "description": "Nyaya — source-traceable case and evidence intelligence (pilot prototype)",
+  "description": "Nyaya â€” source-traceable case and evidence intelligence (pilot prototype)",
   "type": "module",
   "scripts": {
     "dev": "concurrently -k -n api,web -c cyan,magenta \"node --env-file-if-exists=.env --disable-warning=ExperimentalWarning --watch server/index.js\" \"vite\"",
@@ -15,6 +15,8 @@
     "test:integration": "node --disable-warning=ExperimentalWarning --test \"tests/integration/*.test.js\"",
     "test:security": "node --disable-warning=ExperimentalWarning --test \"tests/security/*.test.js\"",
     "pentest": "node --disable-warning=ExperimentalWarning security/pentest.mjs",
+    "rotate-key": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/rotate-key.js",
+    "restore": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/restore.js",
     "bench": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning bench/run.js"
   },
   "engines": {

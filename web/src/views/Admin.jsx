@@ -82,7 +82,7 @@ function Users() {
 
 function Settings({ onChanged }) {
   const office = getIdentity().office;
-  const [f, setF] = useState({ name: office?.name ?? "", requireDraftApproval: !!office?.settings?.requireDraftApproval, requireMfa: !!getIdentity().mfaRequired, closedCaseYears: office?.settings?.retention?.closedCaseYears ?? 7 });
+  const [f, setF] = useState({ name: office?.name ?? "", requireDraftApproval: !!office?.settings?.requireDraftApproval, requireMfa: !!getIdentity().mfaRequired, outsideServices: office?.settings?.outsideServices !== false, closedCaseYears: office?.settings?.retention?.closedCaseYears ?? 7 });
   const [ok, setOk] = useState(false);
   const { busy, error, run } = useAction();
   const save = () => run(async () => { await api.patch("/api/admin/office", f); setCurrentUser(await api.get("/api/auth/me")); setOk(true); onChanged?.(); });
@@ -93,6 +93,8 @@ function Settings({ onChanged }) {
         Drafts need approval before they are final: a supervisor or another attorney approves the exact revision, and any later edit needs approving again.</label>
       <label className="row small" style={{ margin: "12px 0" }}><input type="checkbox" checked={f.requireMfa} onChange={(e) => { setF({ ...f, requireMfa: e.target.checked }); setOk(false); }} />
         Everyone must use two-step sign-in (a code from an authenticator app as well as the password). People who have not set it up are asked to at their next request. Required for criminal justice information under the CJIS Security Policy.</label>
+      <label className="row small" style={{ margin: "12px 0" }}><input type="checkbox" checked={f.outsideServices} onChange={(e) => { setF({ ...f, outsideServices: e.target.checked }); setOk(false); }} />
+        Allow outside AI and transcription services (Claude, hosted transcription). Case text is sent to the provider. For criminal justice information, only with a CJIS Security Addendum in place. Self-hosted transcription on your own network is not affected.</label>
       <label className="field">Keep closed cases for (years)<input type="number" min={1} max={100} value={f.closedCaseYears} onChange={(e) => { setF({ ...f, closedCaseYears: e.target.value }); setOk(false); }} /></label>
       <p className="small muted">Counted from the date a case's status is set to Closed (or Dismissed, Resolved, Settled). Agree this with your records officer and the rules that apply to you. Cases on legal hold are never due.</p>
       <ErrorNote error={error} />
@@ -243,6 +245,72 @@ function Integrity() {
   );
 }
 
+const STATUS = { ok: ["ok", "Met"], warn: ["warn", "Attention"], fail: ["bad", "Not met"], agency: ["muted", "Agency"] };
+
+function Compliance() {
+  const [data, setData] = useState(null);
+  const [note, setNote] = useState("");
+  const [msg, setMsg] = useState("");
+  const { busy, error, run } = useAction();
+  const load = useCallback(() => run(async () => setData(await api.get("/api/admin/compliance"))), []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load(); }, [load]);
+  const backup = () => run(async () => { const r = await api.post("/api/admin/backup"); setMsg(`Backup ${r.folder} made and restore-tested: ${r.records} records, ${r.files} files.`); await load(); });
+  const download = () => run(async () => {
+    const blob = await api.blob("/api/admin/access-review.csv");
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `access-review-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  const attest = () => run(async () => { await api.post("/api/admin/access-review", { note }); setNote(""); setMsg("Access review recorded."); await load(); });
+  if (!data) return <><ErrorNote error={error} />{!error && <p className="muted small">Checking…</p>}</>;
+  const counts = data.controls.reduce((m, c) => ({ ...m, [c.status]: (m[c.status] ?? 0) + 1 }), {});
+  return (
+    <>
+      <Notice tone={counts.fail ? "warn" : "info"}>
+        {data.profile === "cjis" ? <><strong>CJIS profile is on.</strong> The server refuses to start without HTTPS, FIPS mode, an outside key, audit forwarding and backups. </> : <><strong>CJIS profile is off.</strong> Set NYAYA_COMPLIANCE=cjis on the server to enforce the mandatory controls. </>}
+        {counts.ok ?? 0} met, {counts.warn ?? 0} need attention, {counts.fail ?? 0} not met; {counts.agency ?? 0} are the agency's own responsibilities. Control numbers are NIST SP 800-53, which the CJIS Security Policy follows.
+      </Notice>
+      <ErrorNote error={error} />
+      {msg && <div className="ok-note">{msg}</div>}
+      <div className="table-card"><table className="table">
+        <thead><tr><th>Control</th><th>Status</th><th>Details</th></tr></thead>
+        <tbody>
+          {data.controls.map((c) => (
+            <tr key={c.ref + c.control}>
+              <td><strong>{c.control}</strong><div className="small muted">{c.area} · {c.ref}</div></td>
+              <td><Pill tone={STATUS[c.status][0]}>{STATUS[c.status][1]}</Pill></td>
+              <td className="small">{c.detail}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table></div>
+      <div className="row wrap" style={{ gap: 16, marginTop: 16, alignItems: "flex-start" }}>
+        <div className="panel grow" style={{ minWidth: 280 }}>
+          <h3>Access review</h3>
+          <p className="small muted">At least once a year, check that everyone on the list still needs their access and level, then record that you did.</p>
+          <button className="btn" disabled={busy} onClick={download}><Download />Download the list (CSV)</button>
+          <label className="field">Note (optional)<input value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. removed two leavers" /></label>
+          <button className="btn primary" disabled={busy} onClick={attest}><FileCheck2 />I have reviewed everyone's access</button>
+        </div>
+        <div className="panel grow" style={{ minWidth: 280 }}>
+          <h3>Backups</h3>
+          <p className="small muted">{data.lastBackup ? `Last: ${fmtDate(data.lastBackup.at)}, restore-tested.` : "No backup yet."}</p>
+          <button className="btn" disabled={busy} onClick={backup}><ShieldCheck />Back up now</button>
+        </div>
+      </div>
+      <h3 style={{ marginTop: 20 }}>Security alerts</h3>
+      {data.alerts.length ? (
+        <div className="table-card"><table className="table"><tbody>
+          {data.alerts.map((a, i) => <tr key={i}><td className="small nowrap">{fmtDate(a.at)}</td><td><strong>{a.title}</strong><div className="small">{a.message}</div></td></tr>)}
+        </tbody></table></div>
+      ) : <p className="muted small">None.</p>}
+    </>
+  );
+}
+
 export default function Admin() {
   const [tab, setTab] = useState("users");
   const me = getIdentity();
@@ -250,12 +318,13 @@ export default function Admin() {
   return (
     <>
       <PageHead eyebrow="Office administration" title={me.office?.name} sub="Accounts, office rules, retention of closed cases and audit log checkpoints. Every change here is recorded in the office audit log." />
-      <div className="toolbar"><Seg value={tab} onChange={setTab} options={[["users", "People"], ["sessions", "Sessions"], ["settings", "Office rules"], ["retention", "Retention"], ["integrity", "Audit integrity"]]} /></div>
+      <div className="toolbar"><Seg value={tab} onChange={setTab} options={[["users", "People"], ["sessions", "Sessions"], ["settings", "Office rules"], ["retention", "Retention"], ["compliance", "Compliance"], ["integrity", "Audit integrity"]]} /></div>
       {tab === "users" && <Users />}
       {tab === "sessions" && <Sessions />}
       {tab === "settings" && <><Settings /><DemoOffices /></>}
       {tab === "retention" && <Retention />}
       {tab === "integrity" && <Integrity />}
+      {tab === "compliance" && <Compliance />}
     </>
   );
 }
