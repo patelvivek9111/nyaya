@@ -6,10 +6,10 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DEMO_PASSWORD, SUP } from "./helpers.js";
+import { DEMO_PASSWORD, SUP, freePort } from "./helpers.js";
 import { totp, hotp, base32Decode, stepAt } from "../server/mfa.js";
 
-const PORT = 9300 + Math.floor(Math.random() * 100);
+const PORT = await freePort();
 const BASE = `http://localhost:${PORT}`;
 let server;
 let dataDir;

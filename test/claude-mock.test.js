@@ -5,14 +5,14 @@
 // server-side validation is tested too.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { DDA, as } from "./helpers.js";
+import { DDA, as, freePort } from "./helpers.js";
 import http from "node:http";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const PORT = 8890 + Math.floor(Math.random() * 100);
+const PORT = await freePort();
 const BASE = `http://localhost:${PORT}`;
 const requests = [];
 let mock;

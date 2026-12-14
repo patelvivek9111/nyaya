@@ -86,9 +86,9 @@ function SideFoot({ me, onSignOut, onPassword, onTwoStep, status, theme, toggleT
 
 function Wordmark() {
   return (
-    <a className="wordmark" href="#/" aria-label="Nyaya home">
-      <span className="wordmark-glyph">N</span>
-      <span className="wordmark-text">Nyaya</span>
+    <a className="wordmark" href="#/">
+      <span className="wordmark-glyph" aria-hidden="true">N</span>
+      <span className="wordmark-text">Nyaya</span><span className="sr-only"> home</span>
     </a>
   );
 }

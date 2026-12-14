@@ -10,11 +10,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import sharp from "sharp";
-import { DDA, OUTSIDER, PARA, SUP, as } from "./helpers.js";
+import { DDA, OUTSIDER, PARA, SUP, as, freePort } from "./helpers.js";
 import { checkPhotoRequest, cropImage, decodeFrame, makePhoto, needsApproval, peopleInCase } from "../server/photos.js";
 import { parseRange } from "../server/range.js";
 
-const PORT = 9300 + Math.floor(Math.random() * 100);
+const PORT = await freePort();
 const BASE = `http://localhost:${PORT}`;
 const CASE = "CASE-hale";
 const HAS_FFMPEG = spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status === 0;

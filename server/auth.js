@@ -294,6 +294,10 @@ export function sessionMiddleware(req, res, next) {
 // SameSite cookie.
 export function csrfGuard(req, res, next) {
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
+  // The identity provider's SAML answer is a cross-site form post by design.
+  // It carries no session and is checked by its signature, the request it
+  // answers and a cookie tied to the browser that started the sign-in.
+  if (req.method === "POST" && req.path === "/auth/saml/acs") return next();
   // Either header proves the request came from Nyaya's own pages (a
   // cross-site form cannot add custom headers).
   if (req.get("x-requested-with") !== "nyaya" && !req.get("x-nyaya-csrf")) return res.status(403).json({ error: "Missing request header." });

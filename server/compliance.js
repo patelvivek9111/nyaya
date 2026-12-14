@@ -30,6 +30,7 @@ import { FIPS_ERROR } from "./env.js";
 import { credentialsPresent } from "./ai.js";
 import * as scan from "./scan.js";
 import * as sso from "./sso.js";
+import * as saml from "./saml.js";
 
 export const PROFILE = process.env.NYAYA_COMPLIANCE === "cjis" ? "cjis" : null;
 const SYSTEM = { name: "Nyaya", role: "system" };
@@ -87,7 +88,7 @@ export function startupProblems() {
   if (!scan.scanner()) p.push("Virus scanning of uploads is not set up. Set NYAYA_CLAMAV (a ClamAV daemon) or NYAYA_SCAN_COMMAND.");
   const idle = Number(process.env.NYAYA_IDLE_MINUTES || 30);
   if (idle > 30) p.push("NYAYA_IDLE_MINUTES must be 30 or less.");
-  p.push(...sso.problems());
+  p.push(...sso.problems(), ...saml.problems());
   return p;
 }
 
@@ -400,8 +401,17 @@ export function report(officeId) {
   const ssoConf = sso.config();
   let ssoHost = null;
   try { ssoHost = ssoConf ? new URL(ssoConf.issuer).host : null; } catch { /* reported below */ }
-  add("IA-2, IA-8", "Sign-in", "Single sign-on with the organisation's identity provider", ssoConf ? (ssoHost ? "ok" : "fail") : "warn",
-    ssoConf && !ssoHost ? "NYAYA_OIDC_ISSUER is not a valid URL (it should look like https://login.example.gov/realm)." : ssoConf ? `${ssoConf.name} (${ssoHost}).${office?.settings?.ssoOnly ? " Password sign-in is off except for administrators." : " Password sign-in is still allowed; Office rules can turn it off."}` : "Not set up. Connect the agency's identity provider (NYAYA_OIDC_ISSUER, NYAYA_OIDC_CLIENT_ID) for central accounts and phishing-resistant sign-in.");
+  add("IA-2, IA-8", "Sign-in", "Single sign-on with the organisation's identity provider", ssoConf ? (ssoHost ? "ok" : "fail") : saml.config() ? "ok" : "warn",
+    ssoConf && !ssoHost ? "NYAYA_OIDC_ISSUER is not a valid URL (it should look like https://login.example.gov/realm)." : ssoConf ? `${ssoConf.name} (${ssoHost}).${office?.settings?.ssoOnly ? " Password sign-in is off except for administrators." : " Password sign-in is still allowed; Office rules can turn it off."}` : saml.config() ? "OpenID Connect is not set up; SAML sign-in is (below)." : "Not set up. Connect the agency's identity provider (OpenID Connect: NYAYA_OIDC_ISSUER, NYAYA_OIDC_CLIENT_ID; or SAML: NYAYA_SAML_*) for central accounts and phishing-resistant sign-in.");
+  const samlConf = saml.config();
+  if (samlConf) {
+    const sp = saml.problems();
+    add("IA-2, IA-8", "Sign-in", "SAML sign-in with the organisation's identity provider", sp.length ? "fail" : "ok",
+      sp.length ? sp.join(" ") : `${samlConf.name} (${samlConf.idpIssuer}). Signed assertions only, SHA-256 or stronger; sign-ins must start in Nyaya.`);
+  }
+  const scimOn = !!office?.settings?.scim?.tokenHash;
+  add("AC-2(1)(3)", "Accounts", "Automatic account provisioning (SCIM)", scimOn ? "ok" : "warn",
+    scimOn ? "On. The identity provider creates, updates and disables accounts; leavers lose access within its sync interval. Case access is still granted in Nyaya." : "Off. Accounts are created and disabled by hand. Turn on SCIM under Administration so leavers lose access as soon as the identity provider disables them.");
   add("AC-7", "Sign-in", "Lockout after failed attempts", "ok", "5 failed passwords or codes lock an account for 15 minutes.");
   add("AC-11, AC-12", "Sign-in", "Session lock and end", auth.IDLE_MS <= 30 * 60e3 ? "ok" : "fail", `Signed out after ${auth.IDLE_MS / 60e3} minutes idle; 12 hours at most.`);
   add("AC-10", "Sign-in", "Concurrent session limit", auth.MAX_SESSIONS ? "ok" : "warn", auth.MAX_SESSIONS ? `At most ${auth.MAX_SESSIONS} sessions per person; a new sign-in ends the oldest.` : "No limit. Set NYAYA_MAX_SESSIONS (the CJIS profile uses 3). Administrators can still see and end sessions.");

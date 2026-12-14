@@ -2,7 +2,7 @@
 // checkpoints. Only office administrators reach this page; the server checks
 // every action again.
 import React, { useCallback, useEffect, useState } from "react";
-import { Download, FileCheck2, Plus, ShieldCheck, UserCog } from "lucide-react";
+import { Copy, Download, FileCheck2, KeyRound, Plus, ShieldCheck, UserCog } from "lucide-react";
 import { api, getIdentity, setCurrentUser } from "../api.js";
 import { ErrorNote, Modal, Notice, PageHead, Pill, Seg, fmtDate, useAction } from "../ui.jsx";
 
@@ -15,19 +15,21 @@ function UserForm({ user, onClose, onSaved }) {
     await onSaved();
     onClose();
   });
+  const managed = !!user?.scimManaged;
   return (
     <Modal title={user ? `Edit ${user.name}` : "Add a person"} onClose={onClose}>
+      {managed && <Notice tone="info">This account comes from your identity provider (SCIM). Change their name, role and sign-in name there; Nyaya picks the change up at the next sync. Administrator rights and case access are still set here.</Notice>}
       {!user && <label className="field">Username<input autoFocus value={f.username} onChange={(e) => setF({ ...f, username: e.target.value })} placeholder="e.g. jsmith" /></label>}
       <div className="wp-fields two">
-        <label className="field">Name<input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="e.g. J. Smith" /></label>
-        <label className="field">Role<input value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })} placeholder="e.g. Deputy District Attorney" /></label>
+        <label className="field">Name<input value={f.name} disabled={managed} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="e.g. J. Smith" /></label>
+        <label className="field">Role<input value={f.role} disabled={managed} onChange={(e) => setF({ ...f, role: e.target.value })} placeholder="e.g. Deputy District Attorney" /></label>
       </div>
       <p className="small muted">The role decides who can record attorney decisions (disclosure, final drafts, template approval) and who can review drafts. Roles containing attorney, DDA, prosecutor, counsel, partner, associate or supervising count as attorney roles.</p>
       <label className="row small"><input type="checkbox" checked={f.admin} onChange={(e) => setF({ ...f, admin: e.target.checked })} />Office administrator (manages accounts, settings and retention, and can open every case in the office)</label>
-      <label className="field">Single sign-on identity (optional)<input value={f.ssoId} onChange={(e) => setF({ ...f, ssoId: e.target.value })} placeholder="e.g. jsmith@agency.gov" /></label>
+      <label className="field">Single sign-on identity (optional)<input value={f.ssoId} disabled={managed} onChange={(e) => setF({ ...f, ssoId: e.target.value })} placeholder="e.g. jsmith@agency.gov" /></label>
       <p className="small muted">Their sign-in name at your identity provider, usually their work email. Leave empty to use the username.{user?.ssoLinked ? " Linked to their identity-provider account; changing this unlinks it." : ""}</p>
-      <label className="field">{user ? "New temporary password (leave empty to keep)" : "Temporary password"}<input type="password" autoComplete="new-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} placeholder="At least 12 characters" /></label>
-      <p className="small muted">They must choose their own password the first time they sign in{user ? "; resetting also signs them out everywhere" : ""}. Give it to them in person or by phone, not in the same message as their username.</p>
+      {!(managed && user?.noPassword) && <label className="field">{user ? "New temporary password (leave empty to keep)" : "Temporary password"}<input type="password" autoComplete="new-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} placeholder="At least 12 characters" /></label>}
+      {!(managed && user?.noPassword) && <p className="small muted">They must choose their own password the first time they sign in{user ? "; resetting also signs them out everywhere" : ""}. Give it to them in person or by phone, not in the same message as their username.</p>}
       <ErrorNote error={error} />
       <div className="modal-actions">
         <button className="btn" onClick={onClose}>Cancel</button>
@@ -64,6 +66,7 @@ function Users() {
                 {!u.active && <Pill tone="muted">Disabled</Pill>}
                 {u.locked && <Pill tone="bad">Locked</Pill>}
                 {u.mustChangePassword && <Pill tone="warn">Temporary password</Pill>}
+                {u.scimManaged && <Pill tone="info" title="Created and kept up to date by your identity provider (SCIM)">From identity provider</Pill>}
               </td>
               <td>{u.ssoLinked && <Pill tone="info" title="Signs in with single sign-on">SSO</Pill>} {u.mfaEnabled ? <Pill tone="ok">On</Pill> : <Pill tone={me.mfaRequired ? "warn" : "muted"}>{me.mfaRequired ? "Not set up" : "Off"}</Pill>}</td>
               <td className="small">{u.lastLoginAt ? fmtDate(u.lastLoginAt) : <span className="muted">Never</span>}</td>
@@ -71,7 +74,7 @@ function Users() {
                 {u.locked && <button className="btn xs" disabled={busy} onClick={() => patch(u, { unlock: true })}>Unlock</button>}
                 {u.mfaEnabled && u.id !== me.id && <button className="btn xs" disabled={busy} title="For a lost or replaced phone" onClick={() => { if (window.confirm(`Reset two-step sign-in for ${u.name}? They are signed out and set it up again with their phone at next sign-in. Only do this after confirming who is asking.`)) patch(u, { resetMfa: true }); }}>Reset two-step</button>}
                 <button className="btn xs" onClick={() => setEdit(u)}><UserCog />Edit</button>
-                {u.id !== me.id && <button className="btn xs ghost" disabled={busy} onClick={() => { if (u.active ? window.confirm(`Disable ${u.name}? They are signed out at once and cannot sign in.`) : true) patch(u, { active: !u.active }); }}>{u.active ? "Disable" : "Enable"}</button>}
+                {u.id !== me.id && !(u.scimManaged && !u.active) && <button className="btn xs ghost" disabled={busy} onClick={() => { if (u.active ? window.confirm(`Disable ${u.name}? They are signed out at once and cannot sign in.`) : true) patch(u, { active: !u.active }); }}>{u.active ? "Disable" : "Enable"}</button>}
               </td>
             </tr>
           ))}
@@ -115,6 +118,53 @@ function Settings({ onChanged }) {
 }
 
 // Demo offices share a published password, so a real installation removes them.
+// Automatic accounts (SCIM): the identity provider creates, updates and
+// disables accounts. The token is shown once; Nyaya keeps only its hash.
+function AutomaticAccounts() {
+  const [info, setInfo] = useState(null);
+  const [token, setToken] = useState(null);
+  const [copied, setCopied] = useState(false);
+  const { busy, error, run } = useAction();
+  useEffect(() => { run(async () => setInfo(await api.get("/api/admin/scim"))); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const make = () => {
+    if (info?.on && !window.confirm("Replace the SCIM token? The old one stops working at once, so update it in your identity provider straight away.")) return;
+    run(async () => { const r = await api.post("/api/admin/scim/token", {}); setToken(r.token); setInfo(r); setCopied(false); });
+  };
+  const off = () => {
+    if (!window.confirm("Turn off automatic accounts? The token stops working. Existing accounts stay as they are; you manage them by hand from now on.")) return;
+    run(async () => { setInfo(await api.del("/api/admin/scim/token")); setToken(null); });
+  };
+  const copy = async () => { try { await navigator.clipboard.writeText(token); setCopied(true); } catch { setCopied(false); } };
+  return (
+    <div className="panel" style={{ maxWidth: 640, marginTop: 20 }}>
+      <h2 style={{ marginBottom: 8 }}>Automatic accounts (SCIM)</h2>
+      <p className="small muted">Your identity provider (Microsoft Entra ID, Okta, Ping and others) creates, updates and switches off accounts here, so someone who leaves loses access as soon as the provider disables them. It sets name, role, sign-in name and whether the account is on. It can never make anyone an administrator, give access to a case, or set a password: new accounts sign in through single sign-on only and start with no cases.</p>
+      {info && (
+        <dl className="facts-dl small">
+          <dt>Status</dt><dd>{info.on ? <Pill tone="ok">On</Pill> : <Pill tone="muted">Off</Pill>}</dd>
+          <dt>SCIM address</dt><dd className="mono">{info.url}</dd>
+          {info.on && <><dt>Token</dt><dd className="mono">{info.prefix}… · made by {info.createdBy}, {fmtDate(info.createdAt)}</dd>
+            <dt>Last used</dt><dd>{info.lastUsedAt ? fmtDate(info.lastUsedAt) : "Not yet"}</dd>
+            <dt>Accounts it manages</dt><dd>{info.managed}</dd></>}
+        </dl>
+      )}
+      {token && (
+        <div className="photo-pending small" style={{ margin: "12px 0" }}>
+          <div className="eyebrow">New token: copy it now</div>
+          <p>Paste it into your identity provider as the secret token, with the SCIM address above. Nyaya does not keep it and cannot show it again.</p>
+          <div className="row"><code className="mono grow" style={{ wordBreak: "break-all" }} aria-label="SCIM token">{token}</code>
+            <button className="btn xs" onClick={copy}><Copy />{copied ? "Copied" : "Copy"}</button></div>
+        </div>
+      )}
+      <ErrorNote error={error} />
+      <div className="btn-row">
+        <button className="btn sm" disabled={busy || !info} onClick={make}><KeyRound />{info?.on ? "Replace token" : "Turn on and make a token"}</button>
+        {info?.on && <button className="btn sm ghost" disabled={busy} onClick={off}>Turn off</button>}
+      </div>
+    </div>
+  );
+}
+
 function DemoOffices() {
   const [info, setInfo] = useState(null);
   const [confirm, setConfirm] = useState("");
@@ -331,7 +381,7 @@ export default function Admin() {
       <div className="toolbar"><Seg value={tab} onChange={setTab} options={[["users", "People"], ["sessions", "Sessions"], ["settings", "Office rules"], ["retention", "Retention"], ["compliance", "Compliance"], ["integrity", "Audit integrity"]]} /></div>
       {tab === "users" && <Users />}
       {tab === "sessions" && <Sessions />}
-      {tab === "settings" && <><Settings /><DemoOffices /></>}
+      {tab === "settings" && <><Settings /><AutomaticAccounts /><DemoOffices /></>}
       {tab === "retention" && <Retention />}
       {tab === "integrity" && <Integrity />}
       {tab === "compliance" && <Compliance />}

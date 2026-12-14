@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Camera, Check, Eye, ExternalLink, History, ImagePlus, ShieldCheck, ShieldAlert, Trash2, Upload, X } from "lucide-react";
 import { api, getIdentity } from "../api.js";
 import { ErrorNote, Modal, useAction, useCase } from "../ui.jsx";
+import { isMinor, recordFor } from "../people.js";
 
 // Photos on person cards. A photo is always cut by the server from an image
 // or a video frame that is already a source in the case, and labelled with
@@ -274,7 +275,10 @@ function PhotoPicker({ name, onClose }) {
   const [natural, setNatural] = useState(null);
   const [kind, setKind] = useState("evidence");
   const [reason, setReason] = useState("");
-  const [minor, setMinor] = useState(false);
+  // A person whose record shows they are a minor always gets minor handling.
+  const recMinor = isMinor(recordFor(ctx.c.people, name), ctx.events);
+  const [minorTick, setMinor] = useState(false);
+  const minor = recMinor || minorTick;
   const [sensitive, setSensitive] = useState(false);
   const imgRef = useRef(null);
   const videoRef = useRef(null);
@@ -347,7 +351,7 @@ function PhotoPicker({ name, onClose }) {
               {Object.entries(PHOTO_KINDS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
             </select>
           </label>
-          <label className="row small" style={{ margin: "8px 0" }}><input type="checkbox" checked={minor} onChange={(e) => setMinor(e.target.checked)} />This person is a minor (the photo stays blurred and needs an attorney's approval)</label>
+          <label className="row small" style={{ margin: "8px 0" }}><input type="checkbox" checked={minor} disabled={recMinor} onChange={(e) => setMinor(e.target.checked)} />This person is a minor (the photo stays blurred and needs an attorney's approval){recMinor ? ". Set from the date of birth in their person record." : ""}</label>
           <label className="row small" style={{ margin: "8px 0" }}><input type="checkbox" checked={sensitive || minor} disabled={minor} onChange={(e) => setSensitive(e.target.checked)} />Sensitive: keep it blurred until someone chooses to look (for example a victim)</label>
           <label className="field">{needReason ? "Why is this photo on an unidentified person's card? (required)" : "Note (optional)"}
             <textarea rows={2} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)}
