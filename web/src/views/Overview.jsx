@@ -130,6 +130,8 @@ export default function Overview() {
   const ctx = useCase();
   const { c } = ctx;
   const base = `#/case/${c.id}`;
+  const [withPhotos, setWithPhotos] = useState(false);
+  const reportPhotos = (c.photos ?? []).filter((p) => !p.archivedAt && (p.status ?? "approved") === "approved");
   const notProcessed = ctx.sources.filter((s) => !["processed", "duplicate", "retracted"].includes(s.status));
   const staleItems = [
     ...ctx.assertions.filter((a) => a.staleReasons).map((a) => ({ id: a.id, title: a.text, tab: "assertions", why: a.staleReasons })),
@@ -151,7 +153,12 @@ export default function Overview() {
   return (
     <>
       <PageHead eyebrow={c.mode === "prosecution" ? "Nyaya Prosecution" : "Nyaya Professional"} title={c.title}>
-        <button className="btn" onClick={() => api.openHtml(`/api/cases/${c.id}/export/report`)}><FileText />Case report</button>
+        <button className="btn" onClick={() => api.openHtml(`/api/cases/${c.id}/export/report${withPhotos ? "?photos=1" : ""}`)}><FileText />Case report</button>
+        {reportPhotos.length > 0 && (
+          <label className="row small" title="Sensitive photos (victims, minors) are always left out. Including photos is recorded in the audit log.">
+            <input type="checkbox" checked={withPhotos} onChange={(e) => setWithPhotos(e.target.checked)} />Include photos
+          </label>
+        )}
         <button className="btn" onClick={() => api.download(`/api/cases/${c.id}/export/ledger.csv`, `${c.caseNumber || c.id}-ledger.csv`)}><Download />Ledger</button>
         <button className="btn" onClick={() => api.download(`/api/cases/${c.id}/export/manifest.csv`, `${c.caseNumber || c.id}-manifest.csv`)}><Download />Manifest</button>
         <HistoryButton id={c.id} className="btn" title="Case details and board history" />

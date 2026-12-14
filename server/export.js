@@ -21,6 +21,16 @@ const LABEL = {
   potentially_exculpatory: "Potentially exculpatory", potential_impeachment: "Potential impeachment", other_review: "Other review",
 };
 
+const PHOTO_KIND = { evidence: "Evidence still", booking: "Booking photo", id: "ID photo", other: "Other photo" };
+const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+
+// Included only when the person exporting asks for it. Sensitive photos
+// (victims, minors) are left out and counted.
+function photosSection({ list, left }) {
+  const rows = list.map((p) => `<tr><td><img src="data:image/jpeg;base64,${p.data}" alt="" width="96" height="96"></td><td><strong>${esc(p.person)}</strong><div>${esc(PHOTO_KIND[p.kind] ?? p.kind)}</div></td><td>${esc(p.sourceName)}${p.media === "video" && p.frameAt != null ? ` at ${clock(p.frameAt)}` : ""}<div class="muted">${p.checked === "browser" ? "Video frame captured by the browser; not checked by the server" : "Cut by the server from the original"} · sha256 ${esc(p.sha256.slice(0, 12))}…</div></td><td>${esc(p.by)} ${esc(p.at.slice(0, 10))}${p.approvedBy ? `<div class="muted">Approved by ${esc(p.approvedBy)}</div>` : ""}${p.reason ? `<div class="muted">Reason: ${esc(p.reason)}</div>` : ""}</td></tr>`).join("");
+  return `<p class="muted">Photos on person cards, each cut from a source in this case. The label says what kind of picture it is; a booking or ID photo is not what a witness or camera recorded.${left ? ` ${left} sensitive photo(s) (victims, minors) are left out of this report.` : ""}</p>${list.length ? `<table><thead><tr><th>Photo</th><th>Person</th><th>From</th><th>Added</th></tr></thead><tbody>${rows}</tbody></table>` : "<p class='muted'>No photos to include.</p>"}`;
+}
+
 export function renderReport(b) {
   const c = b.case;
   const pById = Object.fromEntries(b.passages.map((p) => [p.id, p]));
@@ -75,6 +85,7 @@ export function renderReport(b) {
     section(isPro ? "Elements and issues matrix" : "Issues matrix", matrix),
     section("Contradiction and discrepancy review", cx),
     dq,
+    b.photos ? section("People photos", photosSection(b.photos)) : "",
   ].join("");
 
   const appendix = [...cited].map((id) => {

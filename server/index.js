@@ -36,6 +36,7 @@ import * as office from "./office.js";
 import * as suppression from "./suppression.js";
 import * as rejected from "./rejected.js";
 import * as photos from "./photos.js";
+import { parseRange } from "./range.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
@@ -407,43 +408,95 @@ app.put("/api/cases/:id/board", wrap((req, res) => {
   res.json(clean);
 }));
 
-// Photos on person cards. Rules are in photos.js: always a crop of an image
-// or video in this case, labelled with its kind, never matched automatically,
-// stored encrypted, and every add, change and removal is audited.
-app.post("/api/cases/:id/photos", wrap((req, res) => {
+// Photos on person cards. Rules are in photos.js: always cut by the server
+// from an image or video in this case, labelled with its kind, never matched
+// automatically, identifications and minors approved by an attorney, earlier
+// photos kept as history, stored encrypted, and every step audited.
+const photoAudit = (ph) => ({ person: ph.person, photo: ph.id, kind: ph.kind, source: ph.sourceName, sourceId: ph.sourceId, frameAt: ph.frameAt, crop: ph.crop, checked: ph.checked, minor: ph.minor || undefined, sensitive: ph.sensitive || undefined, reason: ph.reason || undefined, sha256: ph.sha256 });
+
+// Archives the photos a new current photo replaces (or a new pending one, for
+// pending photos) and returns the updated list.
+function archiveFor(list, ph, who, why, filter) {
+  const now = new Date().toISOString();
+  return list.map((p) => (p.id !== ph.id && p.person === ph.person && filter(p) ? { ...p, archivedAt: now, archivedBy: who.name, archivedWhy: why } : p));
+}
+
+app.post("/api/cases/:id/photos", wrap(async (req, res) => {
   const c = need("cases", req.params.id);
   const source = store.get("sources", String(req.body?.sourceId ?? ""));
   const people = photos.peopleInCase(live("events", c.id), live("assertions", c.id));
   const rec = photos.checkPhotoRequest(req.body, { source, caseId: c.id, people });
-  const buf = photos.decodeJpeg(req.body?.image);
+  const { jpeg, checked } = await photos.makePhoto({ original: readOriginal(source.storedAs), rec, ext: path.extname(source.name).toLowerCase(), browserFrame: req.body?.frame });
   const file = `photo-${crypto.randomBytes(12).toString("hex")}.jpg`;
-  store.writeFile(file, buf);
-  const prev = (c.photos ?? []).find((p) => p.person === rec.person);
+  store.writeFile(file, jpeg);
   const who = actor(req);
-  const photo = { ...rec, file, bytes: buf.length, sha256: crypto.createHash("sha256").update(buf).digest("hex"), by: who.name, at: new Date().toISOString() };
-  store.update("cases", c.id, { photos: [...(c.photos ?? []).filter((p) => p.person !== rec.person), photo] });
-  if (prev) store.removeFile(prev.file);
-  store.audit(c.id, who, prev ? "person_photo.replaced" : "person_photo.added", c.id, {
-    person: photo.person, kind: photo.kind, source: photo.sourceName, sourceId: photo.sourceId, frameAt: photo.frameAt, crop: photo.crop, reason: photo.reason || undefined, sha256: photo.sha256,
-    ...(prev ? { replaced: { kind: prev.kind, source: prev.sourceName, by: prev.by, sha256: prev.sha256 } } : {}),
+  const now = new Date().toISOString();
+  const approval = photos.needsApproval(rec);
+  const lawyer = auth.isLawyer(req.user);
+  const photo = {
+    ...rec, file, checked, bytes: jpeg.length, sha256: crypto.createHash("sha256").update(jpeg).digest("hex"), by: who.name, at: now,
+    status: approval && !lawyer ? "pending" : "approved",
+    ...(approval && lawyer ? { approvedBy: who.name, approvedAt: now } : {}),
+  };
+  // Re-read: the case may have changed while the photo was being made.
+  const list = store.get("cases", c.id).photos ?? [];
+  const replaced = list.filter((p) => p.person === photo.person && (photo.status === "approved" ? isActive(p) : photos.isPending(p)));
+  const next = [...archiveFor(list, photo, who, "replaced", (p) => replaced.includes(p)), photo];
+  store.update("cases", c.id, { photos: next });
+  store.audit(c.id, who, photo.status === "pending" ? "person_photo.submitted" : replaced.length ? "person_photo.replaced" : "person_photo.added", c.id, {
+    ...photoAudit(photo), ...(approval && lawyer ? { approvedBy: who.name } : {}),
+    ...(replaced.length ? { replaced: replaced.map((p) => ({ photo: p.id, kind: p.kind, source: p.sourceName, by: p.by, sha256: p.sha256 })) } : {}),
   });
   res.json(photo);
+}));
+const isActive = (p) => photos.isCurrent(p) || photos.isPending(p);
+
+function findPhoto(c, id) {
+  const ph = (c.photos ?? []).find((p) => p.id === id);
+  if (!ph) throw Object.assign(new Error("Not found"), { status: 404 });
+  return ph;
+}
+
+// An attorney approves or turns down a photo that needs approval (an
+// identification on an unidentified card, or a photo of a minor).
+app.post("/api/cases/:id/photos/:photoId/:decision(approve|reject)", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  const ph = findPhoto(c, req.params.photoId);
+  if (!photos.isPending(ph)) throw conflict("This photo is not waiting for approval.");
+  if (!auth.isLawyer(req.user)) throw Object.assign(new Error("Only an attorney can approve or turn down this photo."), { status: 403 });
+  const who = actor(req);
+  const now = new Date().toISOString();
+  const note = String(req.body?.note ?? "").trim().slice(0, 500);
+  let list = c.photos;
+  if (req.params.decision === "approve") {
+    const updated = { ...ph, status: "approved", approvedBy: who.name, approvedAt: now, approvalNote: note || undefined };
+    list = archiveFor(list, updated, who, "replaced", photos.isCurrent).map((p) => (p.id === ph.id ? updated : p));
+    store.update("cases", c.id, { photos: list });
+    store.audit(c.id, who, "person_photo.approved", c.id, { ...photoAudit(ph), submittedBy: ph.by, note: note || undefined });
+    return res.json(updated);
+  }
+  if (note.length < 5) throw bad("Say why the photo is turned down.");
+  list = list.map((p) => (p.id === ph.id ? { ...p, archivedAt: now, archivedBy: who.name, archivedWhy: "rejected", archivedNote: note } : p));
+  store.update("cases", c.id, { photos: list });
+  store.audit(c.id, who, "person_photo.rejected", c.id, { ...photoAudit(ph), submittedBy: ph.by, note });
+  res.json(list.find((p) => p.id === ph.id));
 }));
 
 app.get("/api/cases/:id/photos/:photoId", wrap((req, res) => {
   const c = need("cases", req.params.id);
-  const ph = (c.photos ?? []).find((p) => p.id === req.params.photoId);
-  if (!ph || !store.fileExists(ph.file)) throw Object.assign(new Error("Not found"), { status: 404 });
+  const ph = findPhoto(c, req.params.photoId);
+  if (!store.fileExists(ph.file)) throw Object.assign(new Error("Not found"), { status: 404 });
   res.set({ "Content-Security-Policy": SANDBOX, "Cache-Control": "private, no-store" }).type("image/jpeg").send(store.readFile(ph.file));
 }));
 
+// Taking a photo off a card keeps it in the card's history.
 app.delete("/api/cases/:id/photos/:photoId", wrap((req, res) => {
   const c = need("cases", req.params.id);
-  const ph = (c.photos ?? []).find((p) => p.id === req.params.photoId);
-  if (!ph) throw Object.assign(new Error("Not found"), { status: 404 });
-  store.update("cases", c.id, { photos: c.photos.filter((p) => p.id !== ph.id) });
-  store.removeFile(ph.file);
-  store.audit(c.id, actor(req), "person_photo.removed", c.id, { person: ph.person, kind: ph.kind, source: ph.sourceName, addedBy: ph.by, sha256: ph.sha256 });
+  const ph = findPhoto(c, req.params.photoId);
+  if (ph.archivedAt) throw conflict("This photo is already off the card.");
+  const who = actor(req);
+  store.update("cases", c.id, { photos: c.photos.map((p) => (p.id === ph.id ? { ...p, archivedAt: new Date().toISOString(), archivedBy: who.name, archivedWhy: "removed" } : p)) });
+  store.audit(c.id, who, "person_photo.removed", c.id, { ...photoAudit(ph), addedBy: ph.by });
   res.json({ ok: true });
 }));
 
@@ -931,6 +984,7 @@ app.patch("/api/admin/office", wrap((req, res) => {
   const s = { ...o.settings, retention: { ...o.settings?.retention } };
   if (req.body.requireDraftApproval != null) s.requireDraftApproval = !!req.body.requireDraftApproval;
   if (req.body.outsideServices != null) s.outsideServices = !!req.body.outsideServices;
+  if (req.body.photosHiddenByDefault != null) s.photosHiddenByDefault = !!req.body.photosHiddenByDefault;
   if (req.body.ssoOnly != null) {
     if (req.body.ssoOnly && !sso.config()) throw bad("Single sign-on is not set up on this server (NYAYA_OIDC_ISSUER and NYAYA_OIDC_CLIENT_ID).");
     s.ssoOnly = !!req.body.ssoOnly;
@@ -1149,10 +1203,31 @@ app.post("/api/cases/:id/sources", sizeGuard, upload.array("files"), wrap(async 
   res.json(out);
 }));
 
+// Originals are decrypted in memory. A video player asks for one in many
+// small pieces (HTTP Range), so the last few decrypted files are kept for a
+// minute rather than decrypting the whole file for every piece.
+const originalCache = new Map();
+function readOriginal(name) {
+  const now = Date.now();
+  for (const [k, v] of originalCache) if (now - v.at > 60_000) originalCache.delete(k);
+  const hit = originalCache.get(name);
+  if (hit) { hit.at = now; return hit.buf; }
+  const buf = store.readFile(name);
+  originalCache.set(name, { buf, at: now });
+  while (originalCache.size > 3) originalCache.delete(originalCache.keys().next().value);
+  return buf;
+}
+
 app.get("/api/sources/:id/original", wrap((req, res) => {
   const s = need("sources", req.params.id);
-  store.audit(s.caseId, actor(req), "source.original_viewed", s.id, { name: s.name });
-  res.set("Content-Security-Policy", SANDBOX).attachment(s.name).type(path.extname(s.name) || "application/octet-stream").send(store.readFile(s.storedAs));
+  const buf = readOriginal(s.storedAs);
+  const range = parseRange(req.headers.range, buf.length);
+  // One audit entry per viewing, not one per piece a video player asks for.
+  if (!range || range === "unsatisfiable" || range.start === 0) store.audit(s.caseId, actor(req), "source.original_viewed", s.id, { name: s.name });
+  res.set({ "Content-Security-Policy": SANDBOX, "Accept-Ranges": "bytes" }).attachment(s.name).type(path.extname(s.name) || "application/octet-stream");
+  if (range === "unsatisfiable") return res.status(416).set("Content-Range", `bytes */${buf.length}`).end();
+  if (!range) return res.send(buf);
+  res.status(206).set("Content-Range", `bytes ${range.start}-${range.end}/${buf.length}`).send(buf.subarray(range.start, range.end + 1));
 }));
 
 // Getting text for scans, photos and recordings. Each sends the original to
@@ -2513,7 +2588,13 @@ app.get("/api/cases/:id/passages/search", wrap((req, res) => {
 app.get("/api/cases/:id/export/report", wrap((req, res) => {
   const c = need("cases", req.params.id);
   const bundle = { case: c, ...caseData(c.id), assertions: live("assertions", c.id), events: live("events", c.id), issues: store.all("issues", { caseId: c.id }).map(issueLaw), contradictions: live("contradictions", c.id), disclosures: store.all("disclosures", { caseId: c.id }) };
-  store.audit(c.id, actor(req), "export.report", c.id, {});
+  // Photos of people only when asked for; sensitive ones are never included.
+  if (req.query.photos === "1") {
+    const current = (c.photos ?? []).filter(photos.isCurrent);
+    const list = current.filter((p) => !p.sensitive && store.fileExists(p.file)).map((p) => ({ ...p, data: store.readFile(p.file).toString("base64") }));
+    bundle.photos = { list, left: current.length - list.length };
+  }
+  store.audit(c.id, actor(req), "export.report", c.id, bundle.photos ? { photos: bundle.photos.list.map((p) => ({ person: p.person, kind: p.kind, photo: p.id })), sensitiveLeftOut: bundle.photos.left } : {});
   // The report is a standalone page built from case text: styles only, no scripts.
   res.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-modals allow-popups allow-popups-to-escape-sandbox").type("html").send(renderReport(bundle));
 }));

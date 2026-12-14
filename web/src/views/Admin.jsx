@@ -84,7 +84,7 @@ function Users() {
 
 function Settings({ onChanged }) {
   const office = getIdentity().office;
-  const [f, setF] = useState({ name: office?.name ?? "", requireDraftApproval: !!office?.settings?.requireDraftApproval, requireMfa: !!getIdentity().mfaRequired, ssoOnly: !!office?.settings?.ssoOnly, outsideServices: office?.settings?.outsideServices !== false, closedCaseYears: office?.settings?.retention?.closedCaseYears ?? 7 });
+  const [f, setF] = useState({ name: office?.name ?? "", requireDraftApproval: !!office?.settings?.requireDraftApproval, requireMfa: !!getIdentity().mfaRequired, ssoOnly: !!office?.settings?.ssoOnly, outsideServices: office?.settings?.outsideServices !== false, photosHiddenByDefault: !!office?.settings?.photosHiddenByDefault, closedCaseYears: office?.settings?.retention?.closedCaseYears ?? 7 });
   const [ok, setOk] = useState(false);
   const [ssoName, setSsoName] = useState(null);
   useEffect(() => { api.get("/api/status").then((s) => setSsoName(s.sso?.name ?? null)).catch(() => {}); }, []);
@@ -103,6 +103,8 @@ function Settings({ onChanged }) {
       )}
       <label className="row small" style={{ margin: "12px 0" }}><input type="checkbox" checked={f.outsideServices} onChange={(e) => { setF({ ...f, outsideServices: e.target.checked }); setOk(false); }} />
         Allow outside AI and transcription services (Claude, hosted transcription). Case text is sent to the provider. For criminal justice information, only with a CJIS Security Addendum in place. Self-hosted transcription on your own network is not affected.</label>
+      <label className="row small" style={{ margin: "12px 0" }}><input type="checkbox" checked={f.photosHiddenByDefault} onChange={(e) => { setF({ ...f, photosHiddenByDefault: e.target.checked }); setOk(false); }} />
+        Hide photos of people by default. Photos on the investigation board, timeline and review tables start hidden in every new browser session, so nobody shares their screen or shows the board to a witness with faces on it by accident. Anyone can still show them for themselves.</label>
       <label className="field">Keep closed cases for (years)<input type="number" min={1} max={100} value={f.closedCaseYears} onChange={(e) => { setF({ ...f, closedCaseYears: e.target.value }); setOk(false); }} /></label>
       <p className="small muted">Counted from the date a case's status is set to Closed (or Dismissed, Resolved, Settled). Agree this with your records officer and the rules that apply to you. Cases on legal hold are never due.</p>
       <ErrorNote error={error} />

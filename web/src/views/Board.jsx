@@ -3,7 +3,7 @@ import {
   ChartGantt, ExternalLink, Eye, EyeOff, Layers, LayoutGrid, Maximize, Minus, Plus, StickyNote, Trash2, TriangleAlert, UserRound, X,
 } from "lucide-react";
 import { api, getIdentity } from "../api.js";
-import { PHOTO_KINDS, PersonPhotoPanel, photoFor, photoUrl } from "./PersonPhoto.jsx";
+import { PHOTO_KINDS, PersonPhotoPanel, pendingFor, photoFor, photoUrl, usePhotosShown } from "./PersonPhoto.jsx";
 import { Byline, Cite, ErrorNote, Pill, Quote, SourceIcon, initials, label, shortName, useAction, useCase } from "../ui.jsx";
 
 // Investigation board: people, events, sources and conflicts pinned to a
@@ -146,13 +146,15 @@ function Card({ n, ctx, stats, showPhotos }) {
     const unknown = /unidentified|unknown/i.test(n.name);
     const role = /^officer/i.test(n.name) ? "Officer" : unknown ? "Unidentified" : null;
     const ph = photoFor(ctx, n.name);
+    const pend = !ph && pendingFor(ctx, n.name);
     return (
       <div className="bnode-card">
         <div className={`photo ${unknown ? "unknown" : ""}`} style={{ "--tint": TINTS[hash(n.name) % TINTS.length] }}>
           <UserRound aria-hidden />
           <b>{unknown ? "?" : initials(n.name)}</b>
-          {ph && showPhotos && <img src={photoUrl(ctx.c.id, ph)} alt={`${PHOTO_KINDS[ph.kind]} of ${n.name}`} draggable={false} />}
-          {ph && showPhotos && <span className={`ptag ${ph.kind}`}>{PHOTO_KINDS[ph.kind]}</span>}
+          {ph && showPhotos && <img className={ph.sensitive ? "blurred" : ""} src={photoUrl(ctx.c.id, ph)} alt={`${PHOTO_KINDS[ph.kind]} of ${n.name}`} draggable={false} />}
+          {ph && showPhotos && <span className={`ptag ${ph.kind}`}>{ph.minor ? "Minor · " : ph.sensitive ? "Sensitive · " : ""}{PHOTO_KINDS[ph.kind]}</span>}
+          {pend && <span className="ptag pending">Photo awaiting approval</span>}
         </div>
         <div className="name">{n.name.replace(/^Officer\s+/i, "")}</div>
         <div className="role">{role ? `${role} · ` : ""}{stats.events} event{stats.events === 1 ? "" : "s"}</div>
@@ -201,9 +203,8 @@ export default function Board() {
   const [drag, setDrag] = useState(null);
   const [linking, setLinking] = useState(null);
   const [hoverTarget, setHoverTarget] = useState(null);
-  const [showPhotos, setShowPhotos] = useState(() => localStorage.getItem("nyaya.board.photos") !== "hidden");
-  const togglePhotos = () => setShowPhotos((v) => { localStorage.setItem("nyaya.board.photos", v ? "hidden" : "shown"); return !v; });
-  const hasPhotos = (ctx.c.photos ?? []).length > 0;
+  const [showPhotos, togglePhotos, officeHidden] = usePhotosShown(ctx);
+  const hasPhotos = (ctx.c.photos ?? []).some((p) => !p.archivedAt);
   const [legendOpen, setLegendOpen] = useState(() => window.innerHeight > 760);
   const boardRef = useRef(null);
   const gesture = useRef(null);
@@ -469,7 +470,7 @@ export default function Board() {
           <button className="btn sm" onClick={() => addNote()}><StickyNote />Note</button>
           <button className="btn sm" onClick={arrange}><LayoutGrid />Arrange</button>
           <button className="btn sm" onClick={() => fit()}><Maximize />Fit</button>
-          {hasPhotos && <button className="btn sm" onClick={togglePhotos} aria-pressed={!showPhotos} title="Hide photos before sharing your screen or showing the board to a witness">{showPhotos ? <><EyeOff />Hide photos</> : <><Eye />Show photos</>}</button>}
+          {hasPhotos && <button className="btn sm" onClick={togglePhotos} aria-pressed={!showPhotos} title={officeHidden ? "Your office hides photos by default; they are hidden again in each new browser session" : "Hide photos before sharing your screen or showing the board to a witness"}>{showPhotos ? <><EyeOff />Hide photos</> : <><Eye />Show photos</>}</button>}
           <span className="sep" />
           <a className="btn sm" href={`#/case/${ctx.c.id}/timeline`}><ChartGantt />Timeline view</a>
         </div>
