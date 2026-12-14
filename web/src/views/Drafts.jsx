@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { api, getIdentity } from "../api.js";
 import { diffSections, diffWords, mergeSections } from "../diff.js";
-import { AiBadge, Cite, Empty, ErrorNote, Modal, Notice, PageHead, Pill, Seg, fmtDate, useAction, useCase } from "../ui.jsx";
+import { AiBadge, Cite, DraftLawCite, Empty, ErrorNote, Modal, Notice, PageHead, Pill, Seg, fmtDate, useAction, useCase } from "../ui.jsx";
 
 const STATUS = { draft: ["Draft", "info"], in_review: ["In review", "warn"], final: ["Final", "ok"], archived: ["Archived", "muted"] };
 const KIND = { created: "Created", generated: "First draft", saved: "Saved", ai_accepted: "AI suggestion accepted", restored: "Restored" };
@@ -229,7 +229,7 @@ function Rendered({ body }) {
           {line.split(TOKEN_RE).map((part, k) => {
             if (!part) return null;
             const c = part.match(/^\[\[(.+)\]\]$/);
-            if (c) return <Cite key={k} id={c[1]} compact />;
+            if (c) return c[1].startsWith("LAW-") ? <DraftLawCite key={k} id={c[1]} /> : <Cite key={k} id={c[1]} compact />;
             if (/^\[(AUTHORITY NEEDED|ATTORNEY TO COMPLETE|GAP|OPEN QUESTION)/.test(part)) return <mark key={k} className="wp-ph">{part.slice(1, -1)}</mark>;
             return <Fragment key={k}>{part}</Fragment>;
           })}

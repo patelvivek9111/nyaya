@@ -1,8 +1,9 @@
 // Sign-in (password, then the two-step code), password change, two-step
 // setup and settings, and the account menu.
 import React, { useEffect, useRef, useState } from "react";
-import { KeyRound, LogOut, Settings, ShieldCheck } from "lucide-react";
+import { KeyRound, LogOut, MonitorDown, Settings, ShieldCheck } from "lucide-react";
 import { api } from "./api.js";
+import { installApp, useInstallable } from "./install.js";
 import { Avatar, ErrorNote, Modal, Notice, useAction } from "./ui.jsx";
 
 const SSO_TICKET = "(single sign-on)";
@@ -323,6 +324,7 @@ export function TwoStep({ me, onClose, onChanged }) {
 
 export function AccountMenu({ me, onSignOut, onPassword, onTwoStep }) {
   const [open, setOpen] = useState(false);
+  const installable = useInstallable();
   const ref = useRef(null);
   useEffect(() => {
     if (!open) return undefined;
@@ -338,6 +340,7 @@ export function AccountMenu({ me, onSignOut, onPassword, onTwoStep }) {
           {me.admin && <a role="menuitem" href="#/admin" onClick={() => setOpen(false)}><Settings aria-hidden />Office administration</a>}
           <button role="menuitem" onClick={() => { setOpen(false); onPassword(); }}><KeyRound aria-hidden />Change password</button>
           <button role="menuitem" onClick={() => { setOpen(false); onTwoStep(); }}><ShieldCheck aria-hidden />Two-step sign-in: {me.mfaEnabled ? "on" : "off"}</button>
+          {installable && <button role="menuitem" onClick={() => { setOpen(false); installApp(); }} title="Open Nyaya in its own window, from the Start menu or taskbar"><MonitorDown aria-hidden />Install Nyaya as an app</button>}
           <button role="menuitem" onClick={onSignOut}><LogOut aria-hidden />Sign out</button>
         </div>
       )}

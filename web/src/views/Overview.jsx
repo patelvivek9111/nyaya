@@ -4,6 +4,43 @@ import { api, getIdentity } from "../api.js";
 import { HistoryButton } from "../History.jsx";
 import { Avatar, Cite, ErrorNote, Modal, Notice, PageHead, Pill, fmtDate, fmtUsd, label, useAction, useCase } from "../ui.jsx";
 
+// Which law applies to the case, how current Nyaya's copy is, and warnings.
+function LawCard() {
+  const ctx = useCase();
+  const L = ctx.law;
+  const me = getIdentity();
+  const [list, setList] = useState(null);
+  const [editing, setEditing] = useState(false);
+  const { busy, error, run } = useAction();
+  useEffect(() => { if (editing && !list) api.get("/api/office").then((o) => setList(o.jurisdictions)).catch(() => setList([])); }, [editing, list]);
+  if (!L) return null;
+  const src = (s) => (s.mode === "live" ? `Looked up live from ${s.site ?? "the official site"}` : `${s.mode === "core" ? "Core sections" : `${s.sections?.toLocaleString?.() ?? ""} sections`}${s.source?.currentThrough ? ` · ${s.source.currentThrough}` : ""}`);
+  const set = (lawState) => run(async () => { await api.patch(`/api/cases/${ctx.c.id}`, { lawState }); await ctx.reload(); setEditing(false); });
+  return (
+    <section className="panel">
+      <div className="panel-head"><h2>Law</h2>{(me.lawyer || me.admin) && !editing && <button className="btn xs ml-auto" onClick={() => setEditing(true)}>Change</button>}</div>
+      <ul className="kv">
+        <li><span>State law</span><span>{L.stateName}{L.fromOffice ? <span className="faint"> (office default)</span> : ""}</span></li>
+        {L.state !== "US" && <li><span className="muted">{L.stateName}</span><span className="muted small">{src(L.law)}</span></li>}
+        <li><span className="muted">Federal</span><span className="muted small">{src(L.federal)}</span></li>
+        {ctx.c.mode === "prosecution" && <li><span className="muted">Must-prove checklists</span><span className="muted small">{L.checklists ? "Available" : "Not yet for this state"}</span></li>}
+      </ul>
+      {editing && (
+        <div className="law-edit">
+          <select defaultValue={L.state} disabled={busy || !list} onChange={(e) => set(e.target.value)} aria-label="State whose law applies">
+            {(list ?? [{ code: L.state, name: L.stateName }]).map((j) => <option key={j.code} value={j.code}>{j.name}{j.law === "live" ? " (live lookup)" : ""}</option>)}
+          </select>
+          <button className="btn xs" onClick={() => setEditing(false)}>Cancel</button>
+        </div>
+      )}
+      <ErrorNote error={error} />
+      {L.warnings.map((w, i) => (
+        <div key={i} className="law-warn small"><CircleAlert aria-hidden /><span>{w.text}{w.passageId && <> <Cite id={w.passageId} compact /></>}</span></div>
+      ))}
+    </section>
+  );
+}
+
 const HOLDERS = /attorney|dda|prosecutor|supervis|counsel|partner|associate/i;
 
 // Who can open this case, and the legal hold.
@@ -104,7 +141,7 @@ export default function Overview() {
   useEffect(() => { api.get(`/api/cases/${c.id}/ledger`).then(setUsage).catch(() => setUsage(null)); }, [c.id]);
   const pendingA = ctx.assertions.filter((a) => a.status === "unreviewed");
   const flagged = ctx.assertions.filter((a) => a.status === "flagged");
-  const openCx = ctx.contradictions.filter((x) => x.disposition === "open");
+  const openCx = ctx.contradictions.filter((x) => x.disposition === "open" && !x.minor);
   const disputed = ctx.events.filter((e) => e.state === "disputed");
   const pendingDq = ctx.disclosures.filter((d) => d.status === "pending_review" || d.status === "needs_supervisor");
   const missing = (c.expected || []).filter((x) => x.status === "missing");
@@ -169,9 +206,13 @@ export default function Overview() {
           </section>
           <section className="panel">
             <div className="panel-head"><h2>Team</h2></div>
-            {(c.team || []).map((t) => <div key={t.name} className="person"><Avatar name={t.name} /><div><strong>{t.name}</strong><span>{t.role}</span></div></div>)}
+            {(c.team || []).map((t) => {
+              const lic = ctx.law?.team?.find((x) => x.name === t.name);
+              return <div key={t.name} className="person"><Avatar name={t.name} /><div><strong>{t.name}</strong><span>{t.role}{lic?.lawyer ? ` · ${lic.licenses.length ? `Bar: ${lic.licenses.join(", ")}` : "no bar licence recorded"}` : ""}</span></div></div>;
+            })}
             {!c.team?.length && <p className="muted">No team recorded.</p>}
           </section>
+          <LawCard />
           <Access />
           <section className="panel">
             <div className="panel-head"><h2>Case model</h2></div>

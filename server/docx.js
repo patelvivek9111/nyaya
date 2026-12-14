@@ -12,6 +12,7 @@ import {
   Paragraph, ShadingType, Table, TableCell, TableRow, TextRun, WidthType,
 } from "docx";
 import { CITE_RE, PLACEHOLDER_RE } from "./drafts.js";
+import { lawPassage } from "./law.js";
 
 const FONT = "Times New Roman";
 const SIZE = 24; // 12 pt
@@ -164,6 +165,12 @@ export async function renderDocx({ doc, revision, rec, check, exportedBy, layout
   const footnote = (ids) => {
     fn += 1;
     const parts = ids.map((id) => {
+      if (id.startsWith("LAW-")) {
+        const l = lawPassage(id);
+        if (!l) return [run(`Unresolved law citation ${id}.`, { size: SMALL, bold: true })];
+        const quote = l.text.length > 220 ? `${l.text.slice(0, 217).replace(/\s+\S*$/, "")}…` : l.text;
+        return [run(l.citation, { size: SMALL }), run(` (“${quote}”)`, { size: SMALL }), run(".", { size: SMALL })];
+      }
       const p = pById[id];
       if (!p) return [run(`Unresolved citation ${id}.`, { size: SMALL, bold: true })];
       const s = sById[p.sourceId];

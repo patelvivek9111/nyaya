@@ -1,7 +1,9 @@
 // Work product: drafts built from the reviewed case record.
 //
 // A section body is plain text. A citation to the record is the token
-// [[SRC-xxxxxxxx.p004]] placed with the sentence it supports. Placeholders mark
+// [[SRC-xxxxxxxx.p004]] placed with the sentence it supports. A statute from
+// the law library is cited the same way with its law passage ID
+// ([[LAW-CA-PEN-459.p1]]) and is checked against the library, not the record. Placeholders mark
 // what a person still has to supply: [AUTHORITY NEEDED: ...], [ATTORNEY TO
 // COMPLETE: ...], [GAP: ...], [OPEN QUESTION: ...].
 //
@@ -9,6 +11,7 @@
 // in offline mode.
 import crypto from "node:crypto";
 import { search } from "./search.js";
+import * as law from "./law.js";
 
 export const CITE_RE = /\[\[([A-Za-z0-9][A-Za-z0-9._-]*)\]\]/g;
 export const PLACEHOLDER_RE = /\[(AUTHORITY NEEDED|ATTORNEY TO COMPLETE|GAP|OPEN QUESTION)(?::[^\]]*)?\]/g;
@@ -506,13 +509,24 @@ export function checkDocument(doc, rec) {
       checked++;
       let legalText = plain;
       for (const n of caseNames) legalText = legalText.split(n).join("");
-      if (LEGAL_RE.test(legalText)) add("warn", "legal_unverified", "Looks like legal authority. Nyaya cannot verify case law or statutes yet: check it in your research service before filing.");
+      // Statutes cited from the law library: the passage must exist, and
+      // every citation in the sentence must be one those passages support.
+      const lawIds = s.ids.filter((id) => id.startsWith("LAW-"));
+      const lawRefs = lawIds.map((id) => [id, law.lawPassage(id)]);
+      for (const [id, p] of lawRefs) if (!p) add("bad", "unresolved_law", `Law citation ${id} is not in the law library.`, [id]);
+      const known = lawRefs.filter(([, p]) => p);
+      if (known.length) {
+        const state = known[0][1].jurisdiction;
+        const { removed } = law.checkCitations([{ text: legalText, passageIds: known.map(([id]) => id) }], { jurisdiction: state, citedText: () => known.map(([, p]) => p.text).join(" ") });
+        if (removed.length) add("bad", "law_unverified", `Not supported by the cited law passages: ${removed.join(", ")}. Check it in your research service or remove it.`, known.map(([id]) => id));
+      } else if (LEGAL_RE.test(legalText)) add("warn", "legal_unverified", "Looks like legal authority that is not cited to Nyaya's law library. Check it in your research service before filing, or cite the statute from the law library.");
+      if (lawIds.length && lawIds.length === s.ids.length) { cited++; continue; }
       if (!s.ids.length) {
         if (!ph.length) add("warn", "uncited", "No citation to the case record. Add one, or make clear this is argument rather than fact.");
         continue;
       }
       cited++;
-      for (const id of s.ids) {
+      for (const id of s.ids.filter((x) => !x.startsWith("LAW-"))) {
         const p = pById[id];
         if (!p) {
           add("bad", "unresolved", `Citation ${id} is not a passage in this case.`, [id]);

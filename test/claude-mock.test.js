@@ -25,6 +25,7 @@ function reply(task, record) {
   if (task.startsWith("Draft the document")) {
     const outline = task.split("<reviewed>")[0];
     const headings = [...outline.matchAll(/^- ([^:\n]+):/gm)].map((m) => m[1]);
+    const lawId = task.match(/<law id="([^"]+)"/)?.[1];
     return {
       sections: headings.map((heading) => ({
         heading,
@@ -33,6 +34,8 @@ function reply(task, record) {
           { text: "A statement with only an invented citation", kind: "fact", passage_ids: ["SRC-invented.p001"] },
           { text: "elements of burglary", kind: "authority_needed", passage_ids: [] },
           { text: "This section is organised by source", kind: "framing", passage_ids: [] },
+          ...(lawId ? [{ text: "The statute defines the offense", kind: "law", passage_ids: [], law_ids: [lawId] }] : []),
+          { text: "A rule stated from memory", kind: "law", passage_ids: [], law_ids: ["LAW-CA-PEN-99999.p1"] },
         ]],
       })),
     };
@@ -57,6 +60,11 @@ function reply(task, record) {
       { text: "An invented fact", kind: "fact", status: "supported", passage_ids: ["SRC-fake.p001"], explanation: "x" },
       { text: "Under People v. Smith the search was unlawful.", kind: "law", status: "not_checked", passage_ids: [], explanation: "Authority." },
     ] };
+  }
+  if (task.startsWith("Extract from the source")) return { assertions: [], events: [] };
+  if (task.startsWith("List the discrepancies")) {
+    // One pair from this request's passages, so each part adds something.
+    return { contradictions: ids.length > 1 ? [{ passage_a: ids[0], passage_b: ids.at(-1), category: "ambiguity", materiality: "material", description: "Mock difference." }] : [] };
   }
   throw new Error(`unexpected task: ${task.slice(0, 60)}`);
 }
@@ -160,6 +168,14 @@ test("AI first draft: real citations kept, invented ones removed, placeholders f
   assert.match(body, /\[AUTHORITY NEEDED: elements of burglary\]/);
   assert.match(body, /This section is organised by source\./);
   assert.equal(doc.sections.length, 4);
+  // Statutes come only from the law library offered with the request.
+  const task = req.body.messages[0].content[1].text;
+  const lawId = task.match(/<law id="([^"]+)"/)?.[1];
+  assert.ok(lawId, "the case's state law is offered to the draft");
+  assert.match(req.body.system, /kind "law"/);
+  assert.ok(body.includes(`The statute defines the offense. [[${lawId}]]`), "a rule cited to the law library keeps its law citation");
+  assert.match(body, /\[AUTHORITY NEEDED: A rule stated from memory\]/, "a rule without a law-library passage goes back to the attorney");
+  assert.doesNotMatch(body, /LAW-CA-PEN-99999/);
 });
 
 test("AI rewrite: suggestion validated, accepted as a new attributed revision, stale suggestions refused", async () => {
@@ -275,6 +291,8 @@ test("incoming document: Claude claims validated against the record", async () =
   assert.equal(b.status, "not_in_record", "a claim citing only invented passages is not treated as supported");
   assert.deepEqual(b.passageIds, []);
   assert.equal(law.kind, "law");
+  assert.ok(law.lawCheck, "law claims are checked against the law library");
+  assert.match(law.explanation, /Not checked \(case law/);
 });
 
 test("scans are read by Claude and recordings transcribed, only when a person asks", async () => {
@@ -315,4 +333,26 @@ test("scans are read by Claude and recordings transcribed, only when a person as
   assert.deepEqual(passages.map((p) => p.timecode), ["00:00:00", "00:01:05"]);
   const audit = (await call("GET", `/api/cases/${c.id}/audit`)).data;
   assert.equal(audit.filter((e) => e.action === "source.text_added").length, 2);
+});
+
+test("a case too large for one request is scanned for contradictions in parts, covering every source", async () => {
+  const c = (await call("POST", "/api/cases", { mode: "prosecution", title: "People v. Large File (fictional)" })).data;
+  const fd = new FormData();
+  for (const n of [1, 2, 3]) {
+    const text = Array.from({ length: 170 }, (_, i) => `Statement ${n}, paragraph ${i + 1}: the witness describes event number ${i + 1} at the scene.`).join("\n\n");
+    fd.append("files", new Blob([text], { type: "text/plain" }), `witness-${n}.txt`);
+  }
+  const up = await fetch(`${BASE}/api/cases/${c.id}/sources`, { method: "POST", headers: await as(BASE, DDA), body: fd });
+  assert.equal(up.status, 200);
+  const passages = (await call("GET", `/api/cases/${c.id}`)).data.passages;
+  assert.ok(passages.length > 400, `fixture has ${passages.length} passages`);
+  const before = requests.length;
+  const r = await call("POST", `/api/cases/${c.id}/contradictions/scan`, { full: true });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const scans = requests.slice(before).filter((q) => q.body.messages?.[0]?.content?.[1]?.text?.startsWith("List the discrepancies"));
+  assert.ok(scans.length >= 2, `checked in ${scans.length} parts`);
+  assert.ok(scans.every((q, i) => q.body.messages[0].content[1].text.includes(`this is part ${i + 1} of ${scans.length}`)));
+  for (const name of ["witness-1.txt", "witness-2.txt", "witness-3.txt"]) {
+    assert.ok(scans.some((q) => q.body.messages[0].content[1].text.includes(`"${name}"`)), `${name} is the focus of a part`);
+  }
 });

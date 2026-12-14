@@ -140,7 +140,7 @@ function CaseShell({ caseId, tab, status, foot }) {
   const counts = ctx ? {
     evidence: ctx.sources.filter((s) => !["processed", "duplicate", "retracted"].includes(s.status)).length,
     assertions: ctx.assertions.filter((a) => a.status === "unreviewed" || a.status === "flagged").length,
-    contradictions: ctx.contradictions.filter((x) => x.disposition === "open").length,
+    contradictions: ctx.contradictions.filter((x) => x.disposition === "open" && !x.minor).length,
     disclosures: ctx.disclosures.filter((d) => d.status === "pending_review" || d.status === "needs_supervisor").length,
     timeline: ctx.events.filter((e) => e.state === "disputed").length,
   } : {};

@@ -351,6 +351,7 @@ async function seedHale() {
     title: "People v. Marcus Hale",
     caseNumber: "26-CR-04417",
     jurisdiction: "California (fictional Riverbend County)",
+    lawState: "CA",
     matterType: "Residential burglary - PC 459",
     status: "Pre-preliminary hearing",
     createdAt: "2026-03-16T15:00:00Z",
@@ -576,6 +577,7 @@ async function seedRamirez() {
     title: "Ramirez v. Northfield Logistics, Inc.",
     caseNumber: "2:26-cv-01873 (fictional)",
     jurisdiction: "U.S. District Court (fictional) - Title VII",
+    lawState: "US",
     matterType: "Employment - retaliation",
     status: "Fact discovery",
     createdAt: "2026-05-02T15:00:00Z",
@@ -695,7 +697,7 @@ export function bootstrapUsers() {
   let n = 0;
   for (const u of JSON.parse(raw)) {
     if (!u?.username || !u.password || store.all("users").some((x) => x.username === u.username)) continue;
-    store.insert("users", { id: `USR-${u.username}`, officeId: office.id, username: u.username, name: u.name ?? u.username, role: u.role ?? "Paralegal", admin: !!u.admin, active: true, passwordHash: hashPassword(u.password), mustChangePassword: false, createdAt: new Date().toISOString(), createdBy: "Test harness" }, { persist: false });
+    store.insert("users", { id: `USR-${u.username}`, officeId: office.id, username: u.username, name: u.name ?? u.username, role: u.role ?? "Paralegal", admin: !!u.admin, active: true, licenses: Array.isArray(u.licenses) ? u.licenses : [], passwordHash: hashPassword(u.password), mustChangePassword: false, createdAt: new Date().toISOString(), createdBy: "Test harness" }, { persist: false });
     n += 1;
   }
   if (n) store.save();
@@ -713,18 +715,18 @@ const DEMO_OFFICES = [
   {
     id: "OFF-demo-da", name: "Riverbend County District Attorney (demo)", mode: "prosecution", legacyAudit: true,
     users: [
-      ["jwhitfield", "J. Whitfield", "Supervising DDA", true],
-      ["amendoza", "A. Mendoza", "Deputy District Attorney"],
+      ["jwhitfield", "J. Whitfield", "Supervising DDA", true, "edit", ["CA"]],
+      ["amendoza", "A. Mendoza", "Deputy District Attorney", false, "edit", ["CA"]],
       ["sliu", "S. Liu", "DA Investigator"],
       ["tbrooks", "T. Brooks", "Paralegal"],
-      ["kdavis", "K. Davis", "Deputy District Attorney", false, "none"],
+      ["kdavis", "K. Davis", "Deputy District Attorney", false, "none", ["CA"]],
     ],
   },
   {
     id: "OFF-demo-firm", name: "Okonkwo & Chen LLP (demo)", mode: "professional",
     users: [
-      ["rokonkwo", "R. Okonkwo", "Partner", true],
-      ["mchen", "M. Chen", "Associate"],
+      ["rokonkwo", "R. Okonkwo", "Partner", true, "edit", ["CA", "NY"]],
+      ["mchen", "M. Chen", "Associate", false, "edit", ["CA"]],
       ["dpatel", "D. Patel", "Paralegal", false, "view"],
     ],
   },
@@ -738,10 +740,10 @@ export function ensureTenancy() {
   const hash = hashPassword(DEMO_PASSWORD);
   const at = new Date().toISOString();
   for (const o of DEMO_OFFICES) {
-    store.insert("offices", { id: o.id, name: o.name, demo: true, legacyAudit: !!o.legacyAudit, createdAt: at, settings: { requireDraftApproval: true, retention: { closedCaseYears: 7 } } }, { persist: false });
+    store.insert("offices", { id: o.id, name: o.name, demo: true, legacyAudit: !!o.legacyAudit, createdAt: at, settings: { requireDraftApproval: true, retention: { closedCaseYears: 7 }, homeState: "CA", possibleCharges: true } }, { persist: false });
     const members = [];
-    for (const [username, name, role, admin = false, access = "edit"] of o.users) {
-      const u = store.insert("users", { id: `USR-${username}`, officeId: o.id, username, name, role, admin, active: true, passwordHash: hash, mustChangePassword: false, createdAt: at, createdBy: "Demo seed" }, { persist: false });
+    for (const [username, name, role, admin = false, access = "edit", licenses = []] of o.users) {
+      const u = store.insert("users", { id: `USR-${username}`, officeId: o.id, username, name, role, admin, active: true, licenses, passwordHash: hash, mustChangePassword: false, createdAt: at, createdBy: "Demo seed" }, { persist: false });
       if (access !== "none") members.push({ userId: u.id, access });
     }
     for (const c of store.all("cases").filter((x) => !x.officeId && x.mode === o.mode)) {

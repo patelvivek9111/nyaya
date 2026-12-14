@@ -31,6 +31,7 @@ const COLLECTIONS = [
   "cases", "sources", "passages", "assertions", "events", "issues", "contradictions", "disclosures",
   "audit", "qa", "tables", "documents", "revisions", "office_templates", "precedents", "incoming",
   "threads", "messages", "ledger",
+  "chargeAnalyses", "lawCache",
 ];
 
 const PREFIX = {

@@ -31,6 +31,18 @@ export const MAX_SESSIONS = Math.max(0, Math.floor(Number(process.env.NYAYA_MAX_
 // template approval). Set by an office administrator, not by the user.
 export const DECIDER = /attorney|dda|prosecutor|supervis|counsel|partner|associate/i;
 export const SUPERVISOR = /supervis|chief|head|partner|managing/i;
+// Lawyer roles: the people who may run Possible charges and hold licences.
+export const isLawyer = (u) => Boolean(u && DECIDER.test(u.role ?? ""));
+
+const STATE_CODE = /^[A-Z]{2}$/;
+export function cleanLicenses(list) {
+  if (list == null) return [];
+  if (!Array.isArray(list)) throw Object.assign(new Error("licenses must be a list of two-letter state codes"), { status: 400, expose: true });
+  const out = [...new Set(list.map((x) => String(x).trim().toUpperCase()))];
+  const bad = out.filter((x) => !STATE_CODE.test(x) || x === "US");
+  if (bad.length) throw Object.assign(new Error(`Not a state code: ${bad.join(", ")}`), { status: 400, expose: true });
+  return out.sort();
+}
 
 export const als = new AsyncLocalStorage();
 export const current = () => als.getStore()?.user ?? null;
@@ -134,7 +146,7 @@ export function parseCookies(header = "") {
 export function publicUser(u, session = null) {
   if (!u) return null;
   const office = store.get("offices", u.officeId);
-  return { id: u.id, username: u.username, name: u.name, role: u.role, admin: !!u.admin, officeId: u.officeId, office: office ? { id: office.id, name: office.name, demo: !!office.demo, settings: office.settings } : null, mustChangePassword: !!u.mustChangePassword, mfaEnabled: !!u.mfaEnabled, mfaRequired: mfa.requiredFor(office), mfaRecoveryLeft: u.mfaEnabled ? (u.mfaRecovery ?? []).length : null, gate: gateFor(u, session), signedInWith: session?.method ?? null, ssoLinked: !!u.ssoSubject };
+  return { id: u.id, username: u.username, name: u.name, role: u.role, admin: !!u.admin, officeId: u.officeId, office: office ? { id: office.id, name: office.name, demo: !!office.demo, settings: office.settings } : null, mustChangePassword: !!u.mustChangePassword, mfaEnabled: !!u.mfaEnabled, mfaRequired: mfa.requiredFor(office), mfaRecoveryLeft: u.mfaEnabled ? (u.mfaRecovery ?? []).length : null, gate: gateFor(u, session), signedInWith: session?.method ?? null, ssoLinked: !!u.ssoSubject, lawyer: isLawyer(u), licenses: u.licenses ?? [], canDecideDisclosure: DECIDER.test(u.role ?? "") };
 }
 
 // extra: { method: "sso", twoStep: "provider" } when the identity provider

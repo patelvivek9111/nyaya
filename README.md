@@ -67,6 +67,14 @@ npm start
 
 Model: `claude-opus-5-5` (override with `NYAYA_MODEL`). Requests use structured JSON output, prompt caching on the case record, and server-side refusal fallbacks (`fallbacks: "default"`). Set `NYAYA_OFFLINE=1` to force offline mode.
 
+### Installing Nyaya as an app
+
+Nyaya works in any browser, and the same site can also be installed as a desktop app: its own window, with a Nyaya icon in the Start menu and taskbar. In Edge or Chrome, use **Install Nyaya as an app** in the account menu (or the install icon in the address bar). It is the same server, sign-in and cases; updates reach the app when the server is updated.
+
+To install it on every computer in an office, IT can add the Nyaya address to the Edge or Chrome policy `WebAppInstallForceList` (`default_launch_container`: `window`).
+
+The app needs HTTPS (or `localhost`). It never stores case material on the computer: the only thing it keeps is a page saying the office server cannot be reached. To redraw the icons after changing the mark, run `node web/make-icons.mjs`.
+
 ## What is in it
 
 | Report P0 item | Where |
@@ -88,14 +96,15 @@ Model: `claude-opus-5-5` (override with `NYAYA_MODEL`). Requests use structured 
 | Office library | Office-wide **templates** (sections drafted from the record, left for the attorney, or fixed office wording that is locked in every draft) that an attorney or supervisor must approve, and that go back for approval when edited; templates can be imported from an existing Word/PDF/text form. **Precedents** (past filings and letters) shape a draft's structure and style; facts never come from a precedent. |
 | Incoming documents | A defense motion, opposing brief or demand letter (upload or paste) is checked claim by claim against the record: supported, partly supported, contradicted, not in the record, with passages; legal authority and argument are listed for a person to verify. People review each claim (kept across re-checks), and Nyaya builds a cited **response outline** as a new draft. |
 | Change history and restore | Every element, timeline event, contradiction review, disclosure decision, assertion, review table and the case details has a **History** button: who changed it, when, and the old and new values. "Restore previous values" puts back what a change replaced, as a new recorded change with an optional reason; only attorneys can restore a disclosure decision. Review tables are archived, never deleted. The audit log is hash-chained: **Check integrity** on the Audit log page detects any entry changed, inserted or removed outside Nyaya. |
+| Law library | California Penal, Vehicle and Evidence codes (10,116 sections) and federal Title 18 (1,249 sections), from the official sources, with must-prove checklists for 15 common California offenses. When a question in **Ask Nyaya** is about the law, Nyaya adds the matching statutes and cites them as **law chips** you can open to read the text, its source and how current it is. General legal knowledge Nyaya cannot check is labelled **Unverified**. States Nyaya does not store are looked up live from that state's official site and quoted word for word, or not at all. |
+| Law settings | The office sets a **home state** (administrators, from Home); every new case starts with it, and an attorney can change a case's state on its Overview. Each person records their **bar licences**. The Overview warns when the documents point to another state, when nobody on the team is licensed in the case's state, or when that state's law is not stored. |
+| Possible charges (attorneys only) | On the **Elements** screen an attorney can ask for possible charges: Nyaya checks the record against each offense's must-prove list and shows, element by element, what supports it, what cuts against it and what is missing, with strengths, weaknesses, defenses and enhancements. It is a list for review: nothing joins the case until the attorney adds a charge's elements to the matrix. Every request and every adopted charge is in the audit log. An administrator can turn the feature off for the office. |
+| Suppression issues to check | On the **Elements** screen (California cases): a worklist of the stops, arrests, searches, statements, identification procedures and chemical tests the record mentions that the defense may move to suppress, each with the passages that raise it, the facts to confirm (found in the record or not), and the statute text. People mark each area checked, a concern or not an issue (a note is required for the last two); decisions are kept and audited, and new documents that raise an area after its decision are pointed out. Built from the case's own documents, without Claude. It never says whether evidence would be suppressed. |
+| Law to evidence | Each element shows **the statute text behind it**: set automatically when a charge's elements are added, or linked by typing a citation ("Penal Code 459") or words. Only law in Nyaya's library can be linked. The case report prints the law under each element. |
+| Binding vs persuasive authority | In **Incoming documents**, each case, statute or jury instruction the other side cites is labelled with its weight in the case's own courts: binding, persuasive only, may not be citable (unpublished California opinions), depends, guidance, or unclear. Worked out from the citation alone; Nyaya never claims a case is still good law. |
+| Remembers what was turned down | A contradiction someone reviewed is not flagged again when documents are re-scanned or replaced; re-analysing a source adds no duplicate events and leaves out events and assertions someone rejected; Ask Nyaya does not re-suggest a card someone dismissed. Each tells you how many it left out. |
 
 Click any **¶ citation chip** anywhere to open the source viewer at that passage. From a passage you can create an assertion, link it to an element, attach it to a timeline event, or queue it for disclosure review.
-
-## Guardrails built in
-
-- Nyaya only uses the case record; it does not cite legal authority from memory.
-- It never assesses guilt or liability, recommends charges, pleas or settlement, or makes disclosure determinations. The system prompt forbids it, and the disclosure endpoint enforces attorney-only decisions on the server.
-- AI output enters the ledger as *unreviewed*; only accepted or edited propositions reach exported work product.
 
 ## Security and records
 
@@ -111,11 +120,12 @@ Click any **¶ citation chip** anywhere to open the source viewer at that passag
 ## Still not production-ready
 
 - **Single server.** SQLite with an in-memory working set suits one server and a modest number of cases. Many offices on several servers need a database server (PostgreSQL) and key management service (KMS) for the encryption key.
-- **No single sign-on or two-factor authentication.** Most offices will want sign-in through their identity provider (Azure AD / Entra ID, Okta) with multi-factor authentication. Which provider is the office's decision; the session and access model above stays the same.
+- **Single sign-on and two-step sign-in are built but untested with a real provider.** Authenticator-app codes (with recovery codes) and OpenID Connect sign-in (`NYAYA_OIDC_ISSUER`, `NYAYA_OIDC_CLIENT_ID`) work against the test suite only. Connecting the office's identity provider (Azure AD / Entra ID, Okta) and checking it end to end is still to do.
 - **Retention periods are a setting, not legal advice.** Agree them with the office's records officer and the rules that apply (for example CJIS and state records schedules).
 - **Not yet assessed** for CJIS Security Policy compliance or by an independent security review.
 - **Scans, photos and recordings** get text only when a person asks: **Read with Claude** (scans and photos; needs Claude), **Transcribe** (needs `NYAYA_TRANSCRIBE_URL`), or **Add transcript** (typed or from a transcription firm; timecodes and speakers recognised). The text is labelled as machine-read or added by a person, existing text is never replaced, and every addition is audited. Machine transcripts do not identify speakers; TIFF and HEIC photos must be converted before Claude can read them.
 - Demo offices and accounts must be removed before real use (`npm run setup -- --remove-demo`, or Office administration).
+
 ## Layout
 
 ```
@@ -131,12 +141,39 @@ server/
   ai.js       Claude (structured output, citation validation) + offline fallbacks
   export.js   case report HTML and CSV
   seed.js     fictional demo cases
+  law.js      law library, checklists, citation lookup
+  suppression.js  suppression issues checklist (offline)
+  authority.js    binding vs persuasive weight of cited authority
+  rejected.js     fingerprints for remembering turned-down items
+  compliance.js   retention, SIEM forwarding, inactive accounts, compliance report
 web/src/
   App.jsx, SourceDrawer.jsx, ui.jsx, views/*.jsx, styles.css
+  install.js          installing as an app (service worker, install offer)
+web/public/           manifest, service worker (sw.js), offline page, icons
   views/Board.jsx     investigation board (pan/zoom canvas, threads, notes)
   views/Timeline.jsx  canvas timeline with per-source lanes, and list view
   views/Tables.jsx    review tables
 server/tables.js      review table templates, row selection and staleness rules
 ```
 
-The UI uses Newsreader (headings), Inter (interface) and JetBrains Mono (IDs), bundled through Fontsource so nothing loads from a CDN, and lucide icons. Light and dark themes are toggled from the sidebar.
+## Guardrails built in
+
+- Facts come only from the case record. Law comes only from the law library (or a live lookup of an official site that is checked word for word); Nyaya does not cite legal authority from memory.
+- **No made-up citations.** Every citation in an answer is checked before anyone sees it: a statute must exist in the stored library, a jury instruction must be in the checklists, and anything else (case names, reporter citations, another state's code) must appear in a passage the sentence cites. Anything else is removed and marked "[citation removed: not verified]". The benchmark counts made-up citations shown; it should be 0.
+- General legal knowledge is allowed but labelled **Unverified** and carries no citations.
+- It never assesses guilt or liability, recommends pleas, sentences or settlement, or makes disclosure determinations. Possible charges appear only when an attorney asks; the server refuses everyone else, logs every request, and adds nothing to the case until the attorney adopts a charge. The disclosure endpoint enforces attorney-only decisions on the server.
+- The California checklists were written by the Nyaya team and have **not yet been reviewed by a California prosecutor**; the app says so wherever they are used.
+- AI output enters the ledger as *unreviewed*; only accepted or edited propositions reach exported work product.
+- In **Drafts**, legal authority is filled only from the law library, cite-checked the same way; anything else stays an `[AUTHORITY NEEDED]` placeholder for the attorney.
+
+## Law library
+
+The full library is built from the official downloads into `data/law/` (not committed):
+
+```
+npm run law:build
+```
+
+It downloads the California Legislature's `pubinfo` database (about 130 MB) and the federal Title 18 from govinfo.gov into `data/law-sources/`, then writes `data/law/CA.json` and `data/law/US.json`, plus the small core subset in `law/core/` that ships with the code (every section the checklists cite, so tests and a fresh checkout work without the download). `npm run law:build -- --offline` rebuilds from files already in `data/law-sources/`. The checklists are in `law/checklists/CA.json`.
+
+
