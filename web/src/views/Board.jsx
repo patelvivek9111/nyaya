@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ChartGantt, ExternalLink, Layers, LayoutGrid, Maximize, Minus, Plus, StickyNote, Trash2, TriangleAlert, UserRound, X,
+  ChartGantt, ExternalLink, Eye, EyeOff, Layers, LayoutGrid, Maximize, Minus, Plus, StickyNote, Trash2, TriangleAlert, UserRound, X,
 } from "lucide-react";
 import { api, getIdentity } from "../api.js";
+import { PHOTO_KINDS, PersonPhotoPanel, photoFor, photoUrl } from "./PersonPhoto.jsx";
 import { Byline, Cite, ErrorNote, Pill, Quote, SourceIcon, initials, label, shortName, useAction, useCase } from "../ui.jsx";
 
 // Investigation board: people, events, sources and conflicts pinned to a
@@ -130,7 +131,7 @@ function nodeTitle(n, ctx) {
   return n.id;
 }
 
-function Card({ n, ctx, stats }) {
+function Card({ n, ctx, stats, showPhotos }) {
   if (n.type === "event") {
     const e = n.ref;
     return (
@@ -144,11 +145,14 @@ function Card({ n, ctx, stats }) {
   if (n.type === "person") {
     const unknown = /unidentified|unknown/i.test(n.name);
     const role = /^officer/i.test(n.name) ? "Officer" : unknown ? "Unidentified" : null;
+    const ph = photoFor(ctx, n.name);
     return (
       <div className="bnode-card">
         <div className={`photo ${unknown ? "unknown" : ""}`} style={{ "--tint": TINTS[hash(n.name) % TINTS.length] }}>
           <UserRound aria-hidden />
           <b>{unknown ? "?" : initials(n.name)}</b>
+          {ph && showPhotos && <img src={photoUrl(ctx.c.id, ph)} alt={`${PHOTO_KINDS[ph.kind]} of ${n.name}`} draggable={false} />}
+          {ph && showPhotos && <span className={`ptag ${ph.kind}`}>{PHOTO_KINDS[ph.kind]}</span>}
         </div>
         <div className="name">{n.name.replace(/^Officer\s+/i, "")}</div>
         <div className="role">{role ? `${role} · ` : ""}{stats.events} event{stats.events === 1 ? "" : "s"}</div>
@@ -197,6 +201,9 @@ export default function Board() {
   const [drag, setDrag] = useState(null);
   const [linking, setLinking] = useState(null);
   const [hoverTarget, setHoverTarget] = useState(null);
+  const [showPhotos, setShowPhotos] = useState(() => localStorage.getItem("nyaya.board.photos") !== "hidden");
+  const togglePhotos = () => setShowPhotos((v) => { localStorage.setItem("nyaya.board.photos", v ? "hidden" : "shown"); return !v; });
+  const hasPhotos = (ctx.c.photos ?? []).length > 0;
   const [legendOpen, setLegendOpen] = useState(() => window.innerHeight > 760);
   const boardRef = useRef(null);
   const gesture = useRef(null);
@@ -450,7 +457,7 @@ export default function Board() {
               onDoubleClick={(e) => { e.stopPropagation(); if (n.type === "source") ctx.openSource(n.ref.id); }}
               title={n.type === "source" ? "Double-click to open the source" : undefined}>
               <span className={`pin ${pinCls}`} />
-              <Card n={n} ctx={ctx} stats={stats[n.id] ?? { events: 0 }} />
+              <Card n={n} ctx={ctx} stats={stats[n.id] ?? { events: 0 }} showPhotos={showPhotos} />
               <span className="handle" title="Drag to another card to connect them with a thread" onPointerDown={(e) => startLink(e, n.id)} />
             </div>
           );
@@ -462,6 +469,7 @@ export default function Board() {
           <button className="btn sm" onClick={() => addNote()}><StickyNote />Note</button>
           <button className="btn sm" onClick={arrange}><LayoutGrid />Arrange</button>
           <button className="btn sm" onClick={() => fit()}><Maximize />Fit</button>
+          {hasPhotos && <button className="btn sm" onClick={togglePhotos} aria-pressed={!showPhotos} title="Hide photos before sharing your screen or showing the board to a witness">{showPhotos ? <><EyeOff />Hide photos</> : <><Eye />Show photos</>}</button>}
           <span className="sep" />
           <a className="btn sm" href={`#/case/${ctx.c.id}/timeline`}><ChartGantt />Timeline view</a>
         </div>
@@ -493,7 +501,7 @@ export default function Board() {
 
       {(selNode || selLink) && (
         <aside className="inspector" onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-          {selNode && <NodeInspector n={selNode} graph={graph} allNodes={allNodes} links={links} notes={notes} focus={sel.focus}
+          {selNode && <NodeInspector n={selNode} showPhotos={showPhotos} graph={graph} allNodes={allNodes} links={links} notes={notes} focus={sel.focus}
             setNotes={(f) => { setNotes(f); touch(); }} onDelete={removeSel} onClose={() => setSel(null)} onSelect={(id) => { setSel({ kind: "node", id }); }} />}
           {selLink && <LinkInspector l={selLink} allNodes={allNodes} ctx={ctx}
             onChange={(patch) => { setLinks((ls) => ls.map((x) => (x.id === selLink.id ? { ...x, ...patch } : x))); touch(); }}
@@ -539,7 +547,7 @@ function Connected({ id, graph, allNodes, links, onSelect, ctx }) {
   );
 }
 
-function NodeInspector({ n, graph, allNodes, links, notes, setNotes, onDelete, onClose, onSelect, focus }) {
+function NodeInspector({ n, showPhotos, graph, allNodes, links, notes, setNotes, onDelete, onClose, onSelect, focus }) {
   const ctx = useCase();
   const { busy, error, run } = useAction();
   const common = { id: n.id, graph, allNodes, links, onSelect, ctx };
@@ -589,6 +597,7 @@ function NodeInspector({ n, graph, allNodes, links, notes, setNotes, onDelete, o
         <Head eyebrow="Person" title={n.name} onClose={onClose} />
         <div className="inspector-body">
           <p className="small muted">Name as written in the sources. The same label may refer to different people (for example “Unidentified man”); the board does not resolve identity.</p>
+          <PersonPhotoPanel name={n.name} showPhotos={showPhotos} />
           <Connected {...common} />
         </div>
       </>

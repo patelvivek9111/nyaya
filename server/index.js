@@ -35,6 +35,7 @@ import * as law from "./law.js";
 import * as office from "./office.js";
 import * as suppression from "./suppression.js";
 import * as rejected from "./rejected.js";
+import * as photos from "./photos.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
@@ -404,6 +405,46 @@ app.put("/api/cases/:id/board", wrap((req, res) => {
   store.update("cases", c.id, { board: clean });
   if (Object.values(changes).some((x) => x.length)) store.audit(c.id, actor(req), "board.updated", c.id, Object.fromEntries(Object.entries(changes).filter(([, v]) => v.length)));
   res.json(clean);
+}));
+
+// Photos on person cards. Rules are in photos.js: always a crop of an image
+// or video in this case, labelled with its kind, never matched automatically,
+// stored encrypted, and every add, change and removal is audited.
+app.post("/api/cases/:id/photos", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  const source = store.get("sources", String(req.body?.sourceId ?? ""));
+  const people = photos.peopleInCase(live("events", c.id), live("assertions", c.id));
+  const rec = photos.checkPhotoRequest(req.body, { source, caseId: c.id, people });
+  const buf = photos.decodeJpeg(req.body?.image);
+  const file = `photo-${crypto.randomBytes(12).toString("hex")}.jpg`;
+  store.writeFile(file, buf);
+  const prev = (c.photos ?? []).find((p) => p.person === rec.person);
+  const who = actor(req);
+  const photo = { ...rec, file, bytes: buf.length, sha256: crypto.createHash("sha256").update(buf).digest("hex"), by: who.name, at: new Date().toISOString() };
+  store.update("cases", c.id, { photos: [...(c.photos ?? []).filter((p) => p.person !== rec.person), photo] });
+  if (prev) store.removeFile(prev.file);
+  store.audit(c.id, who, prev ? "person_photo.replaced" : "person_photo.added", c.id, {
+    person: photo.person, kind: photo.kind, source: photo.sourceName, sourceId: photo.sourceId, frameAt: photo.frameAt, crop: photo.crop, reason: photo.reason || undefined, sha256: photo.sha256,
+    ...(prev ? { replaced: { kind: prev.kind, source: prev.sourceName, by: prev.by, sha256: prev.sha256 } } : {}),
+  });
+  res.json(photo);
+}));
+
+app.get("/api/cases/:id/photos/:photoId", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  const ph = (c.photos ?? []).find((p) => p.id === req.params.photoId);
+  if (!ph || !store.fileExists(ph.file)) throw Object.assign(new Error("Not found"), { status: 404 });
+  res.set({ "Content-Security-Policy": SANDBOX, "Cache-Control": "private, no-store" }).type("image/jpeg").send(store.readFile(ph.file));
+}));
+
+app.delete("/api/cases/:id/photos/:photoId", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  const ph = (c.photos ?? []).find((p) => p.id === req.params.photoId);
+  if (!ph) throw Object.assign(new Error("Not found"), { status: 404 });
+  store.update("cases", c.id, { photos: c.photos.filter((p) => p.id !== ph.id) });
+  store.removeFile(ph.file);
+  store.audit(c.id, actor(req), "person_photo.removed", c.id, { person: ph.person, kind: ph.kind, source: ph.sourceName, addedBy: ph.by, sha256: ph.sha256 });
+  res.json({ ok: true });
 }));
 
 // One item's history, oldest first, like `git log` for a single file: how it
@@ -1022,7 +1063,8 @@ app.post("/api/admin/retention/:id/dispose", wrap((req, res) => {
   const stillUsed = new Set(store.all("sources").filter((s) => s.caseId !== c.id).map((s) => s.storedAs));
   for (const col of CASE_CONTENT) store.remove(col, (r) => r.caseId === c.id);
   for (const f of files) if (!stillUsed.has(f)) store.removeFile(f);
-  store.update("cases", c.id, { disposed: true, disposedAt: new Date().toISOString(), disposedBy: req.user.name, board: null, expected: [], deadlines: [] });
+  for (const ph of c.photos ?? []) store.removeFile(ph.file);
+  store.update("cases", c.id, { disposed: true, disposedAt: new Date().toISOString(), disposedBy: req.user.name, board: null, photos: [], expected: [], deadlines: [] });
   store.audit(c.id, actor(req), "case.disposed", c.id, { retentionYears: years, closedAt: c.closedAt, counts, manifest, reason: String(req.body.reason ?? "").slice(0, 500) });
   res.json(retentionRow(c, years));
 }));
@@ -1060,7 +1102,7 @@ app.get("/api/items/:id/history", wrap((req, res) => {
   if (!h) throw bad("This kind of item has no change history.");
   const item = need(h.col, req.params.id);
   let entries = store.all("audit", { target: item.id });
-  if (h.col === "cases") entries = entries.filter((e) => /^(case|board)\./.test(e.action));
+  if (h.col === "cases") entries = entries.filter((e) => /^(case|board|person_photo)\./.test(e.action));
   res.json({
     kind: h.kind,
     current: Object.fromEntries(h.fields.map((f) => [f, item[f]])),

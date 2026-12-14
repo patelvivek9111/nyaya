@@ -630,6 +630,18 @@ label.field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; 
 .bn-person .photo svg { width: 84px; height: 84px; color: rgba(255, 255, 255, .13); position: absolute; bottom: -14px; }
 .bn-person .photo b { position: relative; font: 450 28px var(--serif); color: rgba(255, 255, 255, .9); letter-spacing: .03em; margin-top: -10px; }
 .bn-person .photo.unknown b { font-size: 38px; }
+.bn-person .photo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.bn-person .photo .ptag { position: absolute; left: 4px; bottom: 4px; padding: 1px 5px; border-radius: 3px; background: rgba(20, 18, 15, .72); color: #f1ece2; font: 600 8px var(--sans); text-transform: uppercase; letter-spacing: .06em; }
+.bn-person .photo .ptag.booking, .bn-person .photo .ptag.id { background: rgba(150, 40, 32, .85); }
+.person-photo { display: flex; gap: 12px; align-items: flex-start; }
+.person-photo img, .person-photo-hidden { width: 96px; height: 96px; flex: none; border-radius: 8px; object-fit: cover; border: 1px solid var(--line); }
+.person-photo-hidden { display: grid; place-items: center; font-size: 11px; color: var(--muted); background: var(--surface-2, #f1eee8); text-align: center; }
+.photo-sources { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 6px; }
+.photo-video { width: 100%; max-height: 360px; background: #000; border-radius: 8px; }
+.photo-crop { margin: 6px 0 10px; }
+.photo-stage { position: relative; display: inline-block; overflow: hidden; max-width: 100%; line-height: 0; user-select: none; touch-action: none; }
+.photo-stage img { max-width: 100%; max-height: 420px; border-radius: 6px; }
+.photo-square { position: absolute; border: 2px solid #fff; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .45); cursor: move; border-radius: 2px; }
 .bn-person .name { font: italic 500 14px/1.2 var(--serif); margin-top: 8px; text-align: center; color: #1f1c18; }
 .bn-person .role { font: 600 9px var(--sans); text-align: center; color: #857d6f; text-transform: uppercase; letter-spacing: .07em; margin-top: 4px; }
 .bn-source { width: 188px; }
@@ -1145,3 +1157,6 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: none; }
 .or-line { display: flex; align-items: center; gap: 10px; margin: 4px 0; }
 .or-line::before, .or-line::after { content: ""; flex: 1; border-top: 1px solid var(--line, rgba(0,0,0,.12)); }
 .sso-btn { justify-content: center; text-decoration: none; }
+.photo-upload { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+.photo-upload h4 { margin: 0; }
+.photo-upload .btn { justify-self: start; }
