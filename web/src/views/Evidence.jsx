@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AudioLines, Check, FileText, ScanText, Sparkles, Upload as UploadIcon } from "lucide-react";
 import { api } from "../api.js";
 import { ErrorNote, Modal, Notice, PageHead, Pill, Seg, SourceIcon, Working, costNote, fmtDate, label, useAction, useCase, useTracked } from "../ui.jsx";
@@ -174,6 +174,54 @@ export default function Evidence() {
     }
   });
 
+  // Analyse every source not analysed yet, ten at a time, until none is
+  // left or the person stops it. With Claude on, say first how many
+  // documents will be sent.
+  const [left, setLeft] = useState(null);
+  const [allRun, setAllRun] = useState(null);
+  const stopAll = useRef(false);
+  const claudeExtract = !!ctx.status?.aiFor?.extraction;
+  useEffect(() => {
+    let live = true;
+    api.get(`/api/cases/${ctx.c.id}/analyze-all`).then((r) => live && setLeft(r.remaining), () => {});
+    return () => { live = false; };
+  }, [ctx.c.id, ctx.sources.length, ctx.sources.filter((s) => s.analyzedAt).length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const analyzeAll = () => run(async () => {
+    if (claudeExtract && !window.confirm(`Send ${left} document${left === 1 ? "" : "s"} to Anthropic (Claude) to extract assertions and events? This uses your Claude allowance; the cost is shown as it goes. You can stop between batches.`)) return;
+    stopAll.current = false;
+    setMsg(null);
+    const total = left;
+    const sum = { analyzed: 0, assertions: 0, events: 0, skippedRejected: 0, failed: [], usd: null, mode: null, model: null };
+    setAllRun({ done: 0, total });
+    try {
+      for (;;) {
+        const r = await api.post(`/api/cases/${ctx.c.id}/analyze-all`);
+        sum.analyzed += r.analyzed;
+        sum.assertions += r.assertions;
+        sum.events += r.events;
+        sum.skippedRejected += r.skippedRejected;
+        sum.failed.push(...r.failed);
+        if (r.cost?.usd != null) sum.usd = (sum.usd ?? 0) + r.cost.usd;
+        sum.mode = r.mode ?? sum.mode;
+        sum.model = r.model ?? sum.model;
+        setLeft(r.remaining);
+        setAllRun({ done: total - r.remaining, total });
+        if (r.stopped) { sum.stopped = r.stopped; break; }
+        if (!r.remaining || stopAll.current || (!r.analyzed && !r.failed.length)) break;
+      }
+    } finally {
+      setAllRun(null);
+      const how = sum.mode === "claude" ? `Claude · ${sum.model}` : "offline heuristic";
+      const bits = [`${sum.analyzed} document${sum.analyzed === 1 ? "" : "s"} analysed: ${sum.assertions} assertion and ${sum.events} event candidates added for review (${how}).`];
+      if (sum.skippedRejected) bits.push(`${sum.skippedRejected} item(s) rejected or removed earlier were not added again.`);
+      if (sum.failed.length) bits.push(`${sum.failed.length} could not be analysed: ${sum.failed.slice(0, 3).map((f) => `${f.name} (${f.error})`).join("; ")}${sum.failed.length > 3 ? "…" : ""}`);
+      if (sum.stopped) bits.push(`Stopped: ${sum.stopped} The rest can be analysed later.`);
+      else if (stopAll.current) bits.push("Stopped at your request; the rest can be analysed later.");
+      setMsg(bits.join(" ") + costNote(sum.usd != null ? { usd: sum.usd } : null));
+      await ctx.reload();
+    }
+  });
+
   return (
     <>
       <PageHead title="Evidence" sub="Every file received, with its fingerprint, processing status and any failure. Nothing fails silently." />
@@ -181,6 +229,9 @@ export default function Evidence() {
         <div>
           <div className="toolbar">
             <Seg value={filter} onChange={setFilter} options={[["all", "All", ctx.sources.length], ["processed", "Processed", processed], ["problems", "Needs attention", ctx.sources.length - processed]]} />
+            {allRun
+              ? <><span className="small muted" role="status">Extracting: {allRun.done} of {allRun.total} documents</span><button className="btn sm" onClick={() => { stopAll.current = true; }}>Stop after this batch</button></>
+              : left > 0 && <button className="btn sm" disabled={busy} onClick={analyzeAll} title="Extract assertion and event candidates from every document not analysed yet"><Sparkles />Extract from all new ({left})</button>}
           </div>
           <Working tracked={tracked} idleLabel="Extracting facts and events" />
           {msg && <div className="ok-note">{msg} <a href={`#/case/${ctx.c.id}/assertions`}>Review in ledger →</a></div>}

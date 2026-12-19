@@ -1,3 +1,4 @@
+import net from "node:net";
 // Sign-in for tests: the demo accounts from server/seed.js.
 export const DEMO_PASSWORD = "nyaya-demo-2026";
 export const DDA = { username: "amendoza", name: "A. Mendoza", role: "Deputy District Attorney" };
@@ -6,6 +7,21 @@ export const PARA = { username: "tbrooks", name: "T. Brooks", role: "Paralegal" 
 export const OUTSIDER = { username: "kdavis", name: "K. Davis", role: "Deputy District Attorney" };
 export const FIRM = { username: "rokonkwo", name: "R. Okonkwo", role: "Partner" };
 export const VIEWER = { username: "dpatel", name: "D. Patel", role: "Paralegal" };
+
+// A port the operating system says is free (never 8787, the live app).
+// Picking random numbers from fixed ranges let two test files start their
+// servers on the same port now and then, which failed the run.
+export function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const { port } = srv.address();
+      srv.close(() => (port === 8787 ? freePort().then(resolve, reject) : resolve(port)));
+    });
+  });
+}
 
 const jar = new Map();
 

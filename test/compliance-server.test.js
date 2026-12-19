@@ -13,7 +13,7 @@ import http from "node:http";
 import https from "node:https";
 import tls from "node:tls";
 import crypto from "node:crypto";
-import { DEMO_PASSWORD } from "./helpers.js";
+import { DEMO_PASSWORD, freePort } from "./helpers.js";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nyaya-cs-"));
 const children = [];
@@ -43,11 +43,11 @@ after(async () => {
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-const port = () => 9500 + Math.floor(Math.random() * 400);
+const port = () => freePort();
 const dataDir = (name) => { const d = path.join(tmp, name); fs.mkdirSync(d, { recursive: true }); return d; };
 
 test("the CJIS profile refuses to start until the mandatory controls are in place", async () => {
-  const err = await start({ PORT: String(port()), NYAYA_DATA_DIR: dataDir("cjis"), NYAYA_COMPLIANCE: "cjis" }).then(() => null, (e) => e);
+  const err = await start({ PORT: String(await port()), NYAYA_DATA_DIR: dataDir("cjis"), NYAYA_COMPLIANCE: "cjis" }).then(() => null, (e) => e);
   assert.ok(err, "the server must not start");
   assert.equal(err.code, 1);
   for (const want of [/FIPS/, /HTTPS is not set up/, /data key is in the data folder/, /Audit forwarding is not set up/, /Backups are not set up/]) assert.match(err.output, want);
@@ -62,8 +62,8 @@ test("HTTPS: TLS 1.2 or later only, HSTS, secure session cookie, HTTP redirects"
   fs.writeFileSync(conf, "[req]\ndistinguished_name = dn\nprompt = no\n[dn]\nCN = localhost\n");
   const r = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-config", conf, "-subj", "/CN=localhost"], { encoding: "utf8", env: { ...process.env, OPENSSL_CONF: conf } });
   assert.equal(r.status, 0, r.stderr);
-  const p = port();
-  const redirect = p + 1;
+  const p = await port();
+  const redirect = await port();
   const child = await start({ PORT: String(p), NYAYA_DATA_DIR: dataDir("tls"), NYAYA_TLS_CERT: cert, NYAYA_TLS_KEY: key, NYAYA_HTTP_REDIRECT_PORT: String(redirect) });
   const ca = fs.readFileSync(cert);
   const req = (method, url, body) => new Promise((resolve, reject) => {
@@ -130,7 +130,7 @@ before(async () => {
 const until = async (fn, ms = 10000) => { const t = Date.now(); while (Date.now() - t < ms) { if (fn()) return true; await new Promise((r) => setTimeout(r, 100)); } return false; };
 
 test("audit forwarding, alerts, backups and the access review", async () => {
-  const p = port();
+  const p = await port();
   const BASE = `http://localhost:${p}`;
   const keyFile = path.join(tmp, "outside.key");
   fs.writeFileSync(keyFile, crypto.randomBytes(32).toString("hex"));
@@ -202,7 +202,7 @@ test("audit forwarding, alerts, backups and the access review", async () => {
 test("restore: checks a backup, refuses a damaged one, and replaces the data with --apply", async () => {
   const backups = path.join(tmp, "backups");
   const folder = path.join(backups, fs.readdirSync(backups)[0]);
-  const env = base({ PORT: String(port()), NYAYA_DATA_DIR: path.join(tmp, "fw"), NYAYA_DATA_KEY_FILE: path.join(tmp, "outside.key") });
+  const env = base({ PORT: String(await port()), NYAYA_DATA_DIR: path.join(tmp, "fw"), NYAYA_DATA_KEY_FILE: path.join(tmp, "outside.key") });
   const run = (...args) => spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "server/restore.js", ...args], { env, encoding: "utf8" });
   const check = run(folder);
   assert.equal(check.status, 0, check.stderr);
@@ -220,7 +220,7 @@ test("restore: checks a backup, refuses a damaged one, and replaces the data wit
 });
 
 test("the API rate limit answers 429 with Retry-After", async () => {
-  const p = port();
+  const p = await port();
   const child = await start({ PORT: String(p), NYAYA_DATA_DIR: dataDir("rate"), NYAYA_RATE_LIMIT: "60" });
   let last;
   for (let i = 0; i < 61; i++) last = await fetch(`http://localhost:${p}/api/status`);
@@ -229,8 +229,34 @@ test("the API rate limit answers 429 with Retry-After", async () => {
   await stop(child);
 });
 
+test("the rate limit counts each signed-in person on their own, and forged cookies by address", async () => {
+  const p = await port();
+  const child = await start({ PORT: String(p), NYAYA_DATA_DIR: dataDir("rate-people"), NYAYA_RATE_LIMIT: "60" });
+  const B = `http://localhost:${p}`;
+  const login = async (username) => {
+    const r = await fetch(`${B}/api/auth/login`, { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "nyaya" }, body: JSON.stringify({ username, password: DEMO_PASSWORD }) });
+    return r.headers.getSetCookie().map((c) => c.split(";")[0]).find((c) => c.startsWith("nyaya_session="));
+  };
+  const a = await login("kdavis");
+  const b = await login("amendoza");
+  const me = (cookie) => fetch(`${B}/api/auth/me`, { headers: { Cookie: cookie } });
+  // The first person uses up their whole minute from this address...
+  let last;
+  for (let i = 0; i < 61; i++) last = await me(a);
+  assert.equal(last.status, 429);
+  // ...and a colleague at the same address is not affected.
+  assert.equal((await me(b)).status, 200);
+  // Made-up session cookies are counted by address, so rotating them does
+  // not get round the limit (the two sign-ins above used 2 of the 60).
+  const codes = [];
+  for (let i = 0; i < 60; i++) codes.push((await me(`nyaya_session=forged-${i}`)).status);
+  assert.equal(codes.at(-1), 429);
+  assert.ok(codes.slice(0, 50).every((c) => c === 401));
+  await stop(child);
+});
+
 test("concurrent session limit: a new sign-in ends the oldest sessions beyond it (AC-10)", async () => {
-  const p = port();
+  const p = await port();
   const child = await start({ PORT: String(p), NYAYA_DATA_DIR: dataDir("sessions"), NYAYA_MAX_SESSIONS: "2" });
   const B = `http://localhost:${p}`;
   const login = async () => {

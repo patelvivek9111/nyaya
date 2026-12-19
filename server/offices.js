@@ -43,7 +43,7 @@ export function removeDemoOffices(actor = { name: "Setup", role: "system" }, aud
   const users = new Set(store.all("users").filter((u) => demo.has(u.officeId)).map((u) => u.id));
   const cases = new Set(store.all("cases").filter((c) => demo.has(c.officeId) || !c.officeId).map((c) => c.id));
   const counts = { offices: demo.size, users: users.size, cases: cases.size, files: 0 };
-  const files = new Set(store.all("sources").filter((s) => cases.has(s.caseId)).map((s) => s.storedAs).filter(Boolean));
+  const files = new Set([...store.all("sources").filter((s) => cases.has(s.caseId)).map((s) => s.storedAs), ...store.all("cases").filter((c) => cases.has(c.id)).flatMap((c) => (c.photos ?? []).map((p) => p.file))].filter(Boolean));
   const stillUsed = new Set(store.all("sources").filter((s) => !cases.has(s.caseId)).map((s) => s.storedAs));
   for (const col of CASE_CONTENT) store.remove(col, (r) => cases.has(r.caseId));
   store.remove("cases", (c) => cases.has(c.id));

@@ -9,9 +9,9 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
-const PORT = 8900 + Math.floor(Math.random() * 100);
+const PORT = await freePort();
 const BASE = `http://localhost:${PORT}`;
-import { DDA, PARA, as } from "./helpers.js";
+import { DDA, PARA, as, freePort } from "./helpers.js";
 let server;
 let dataDir;
 

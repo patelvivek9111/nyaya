@@ -5,6 +5,11 @@ import {
 import { api } from "../api.js";
 import { HistoryButton } from "../History.jsx";
 import { Byline, Cite, Empty, ErrorNote, Modal, Pill, Quote, SourceIcon, Working, costNote, fmtDate, label, shortName, useAction, useCase, useTracked } from "../ui.jsx";
+import { PersonAvatar, photoFor } from "./PersonPhoto.jsx";
+
+// The person a source row is about (its custodian, or the name in its title),
+// when that person has a photo.
+const personOf = (ctx, s) => (ctx.c.photos ?? []).map((p) => p.person).find((name) => photoFor(ctx, name) && (s.custodian === name || s.name.includes(name))) ?? null;
 
 const key = (row, col) => `${row}::${col}`;
 const CX_CATEGORIES = ["direct_conflict", "changed_recollection", "omission", "ambiguity", "different_vantage_point", "non_comparable_time"];
@@ -445,6 +450,7 @@ export default function Tables() {
                       <tr key={r.id} className={sel?.row === r.id ? "row-on" : ""}>
                         <th className="rt-rowh">
                           <button onClick={() => ctx.openSource(r.id)} title="Open source">
+                            {personOf(ctx, r) ? <PersonAvatar name={personOf(ctx, r)} size={24} /> : null}
                             <SourceIcon kind={r.kind} name={r.name} />
                             <span><strong>{shortName(r)}</strong><span>{label(r.kind)}</span></span>
                           </button>

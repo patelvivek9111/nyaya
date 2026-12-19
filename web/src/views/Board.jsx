@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ChartGantt, ExternalLink, Layers, LayoutGrid, Maximize, Minus, Plus, StickyNote, Trash2, TriangleAlert, UserRound, X,
+  ChartGantt, ExternalLink, Eye, EyeOff, Layers, LayoutGrid, Maximize, Minus, Plus, StickyNote, Trash2, TriangleAlert, UserRound, X,
 } from "lucide-react";
 import { api, getIdentity } from "../api.js";
+import { PersonRecordPanel } from "./PersonRecord.jsx";
+import { ROLES, resolve } from "../people.js";
+import { PHOTO_KINDS, PersonPhotoPanel, pendingFor, photoFor, photoUrl, usePhotosShown } from "./PersonPhoto.jsx";
 import { Byline, Cite, ErrorNote, Pill, Quote, SourceIcon, initials, label, shortName, useAction, useCase } from "../ui.jsx";
 
 // Investigation board: people, events, sources and conflicts pinned to a
@@ -33,13 +36,17 @@ function buildGraph(ctx) {
     edges.push({ id, from, to, kind, ...extra });
   };
   const events = ctx.events.filter((e) => e.state !== "rejected").sort((a, b) => evKey(a).localeCompare(evKey(b)));
+  // Names that belong to the same person record share one card; an
+  // unidentified label goes to the record only in the events an approved
+  // identification covers.
+  const person = (name, eventId = null) => {
+    const rec = resolve(ctx.c.people, name, eventId);
+    return add(rec ? { id: `per:${rec.id}`, type: "person", name: rec.name, record: rec } : { id: `p:${name}`, type: "person", name });
+  };
 
   for (const e of events) {
     add({ id: `ev:${e.id}`, type: "event", ref: e });
-    for (const name of e.actors ?? []) {
-      add({ id: `p:${name}`, type: "person", name });
-      edge(`p:${name}`, `ev:${e.id}`, "involve");
-    }
+    for (const name of e.actors ?? []) edge(person(name, e.id).id, `ev:${e.id}`, "involve");
     for (const s of e.supports) {
       const p = ctx.byPassage[s.passageId];
       if (!p) continue;
@@ -52,15 +59,17 @@ function buildGraph(ctx) {
     for (const pid of a.support) {
       const p = ctx.byPassage[pid];
       if (!p) continue;
-      add({ id: `p:${a.attributedTo}`, type: "person", name: a.attributedTo });
+      const who = person(a.attributedTo);
       add({ id: `src:${p.sourceId}`, type: "source", ref: ctx.bySource[p.sourceId] });
-      edge(`p:${a.attributedTo}`, `src:${p.sourceId}`, "said");
+      edge(who.id, `src:${p.sourceId}`, "said");
     }
   }
   for (const s of ctx.sources) {
-    if (nodes.has(`p:${s.custodian}`)) {
+    const rec = s.custodian && resolve(ctx.c.people, s.custodian);
+    const pid = rec ? `per:${rec.id}` : `p:${s.custodian}`;
+    if (nodes.has(pid)) {
       add({ id: `src:${s.id}`, type: "source", ref: s });
-      edge(`p:${s.custodian}`, `src:${s.id}`, "said");
+      edge(pid, `src:${s.id}`, "said");
     }
   }
   // Unreviewed minor differences stay off the board (they are listed under
@@ -76,6 +85,8 @@ function buildGraph(ctx) {
       edge(`cx:${x.id}`, `src:${p.sourceId}`, "conflict");
     }
   }
+  // Every person record has a card, even before any name points to it.
+  for (const rec of (ctx.c.people ?? []).filter((p) => !p.archivedAt)) add({ id: `per:${rec.id}`, type: "person", name: rec.name, record: rec });
   // Sources nothing points at yet still belong on the board: they are the
   // unexamined pile. Exact duplicates are left off.
   for (const s of ctx.sources) if (s.status !== "duplicate") add({ id: `src:${s.id}`, type: "source", ref: s, loose: !edges.some((x) => x.to === `src:${s.id}`) });
@@ -121,6 +132,8 @@ const THREAD = {
   user: { stroke: "#e2574a", width: 2.4, opacity: 1, shadow: true },
 };
 
+const TYPE_NAME = { person: "Person", event: "Event", source: "Source", conflict: "Conflict", note: "Note" };
+
 function nodeTitle(n, ctx) {
   if (n.type === "event") return n.ref.title;
   if (n.type === "person") return n.name;
@@ -130,7 +143,7 @@ function nodeTitle(n, ctx) {
   return n.id;
 }
 
-function Card({ n, ctx, stats }) {
+function Card({ n, ctx, stats, showPhotos }) {
   if (n.type === "event") {
     const e = n.ref;
     return (
@@ -142,13 +155,18 @@ function Card({ n, ctx, stats }) {
     );
   }
   if (n.type === "person") {
-    const unknown = /unidentified|unknown/i.test(n.name);
-    const role = /^officer/i.test(n.name) ? "Officer" : unknown ? "Unidentified" : null;
+    const unknown = !n.record && /unidentified|unknown/i.test(n.name);
+    const role = n.record?.role ? ROLES[n.record.role] : /^officer/i.test(n.name) ? "Officer" : unknown ? "Unidentified" : null;
+    const ph = photoFor(ctx, n.name);
+    const pend = !ph && pendingFor(ctx, n.name);
     return (
       <div className="bnode-card">
         <div className={`photo ${unknown ? "unknown" : ""}`} style={{ "--tint": TINTS[hash(n.name) % TINTS.length] }}>
           <UserRound aria-hidden />
           <b>{unknown ? "?" : initials(n.name)}</b>
+          {ph && showPhotos && <img className={ph.sensitive ? "blurred" : ""} src={photoUrl(ctx.c.id, ph)} alt={`${PHOTO_KINDS[ph.kind]} of ${n.name}`} draggable={false} />}
+          {ph && showPhotos && <span className={`ptag ${ph.kind}`}>{ph.minor ? "Minor · " : ph.sensitive ? "Sensitive · " : ""}{PHOTO_KINDS[ph.kind]}</span>}
+          {pend && <span className="ptag pending">Photo awaiting approval</span>}
         </div>
         <div className="name">{n.name.replace(/^Officer\s+/i, "")}</div>
         <div className="role">{role ? `${role} · ` : ""}{stats.events} event{stats.events === 1 ? "" : "s"}</div>
@@ -184,6 +202,9 @@ function Card({ n, ctx, stats }) {
 
 const PIN = { person: "", event: "brass", source: "steel", conflict: "brass", note: "" };
 
+// Above this many sources the board starts with the Sources layer off.
+const BIG_BOARD_SOURCES = 150;
+
 export default function Board() {
   const ctx = useCase();
   const saved = ctx.c.board ?? { positions: {}, notes: [], links: [] };
@@ -193,10 +214,25 @@ export default function Board() {
   const [positions, setPositions] = useState(() => ({ ...autoLayout(graph), ...saved.positions }));
   const [view, setView] = useState({ x: 0, y: 0, k: 0.7 });
   const [sel, setSel] = useState(null);
-  const [layers, setLayers] = useState({ person: true, event: true, source: true, conflict: true, note: true, derived: true });
+  // On a big case the source cards crowd out everything else, so sources
+  // start hidden there. The choice is remembered per case in
+  // this browser (layer names only, no case content).
+  const manySources = (ctx.sources ?? []).length > BIG_BOARD_SOURCES;
+  const layerKey = `nyaya.board.layers.${ctx.c.id}`;
+  const [layers, setLayersState] = useState(() => {
+    const dflt = { person: true, event: true, source: !manySources, conflict: true, note: true, derived: true };
+    try { return { ...dflt, ...JSON.parse(localStorage.getItem(layerKey) || "{}") }; } catch { return dflt; }
+  });
+  const setLayers = (next) => setLayersState((cur) => {
+    const v = typeof next === "function" ? next(cur) : next;
+    try { localStorage.setItem(layerKey, JSON.stringify(v)); } catch { /* private mode */ }
+    return v;
+  });
   const [drag, setDrag] = useState(null);
   const [linking, setLinking] = useState(null);
   const [hoverTarget, setHoverTarget] = useState(null);
+  const [showPhotos, togglePhotos, officeHidden] = usePhotosShown(ctx);
+  const hasPhotos = (ctx.c.photos ?? []).some((p) => !p.archivedAt);
   const [legendOpen, setLegendOpen] = useState(() => window.innerHeight > 760);
   const boardRef = useRef(null);
   const gesture = useRef(null);
@@ -233,14 +269,49 @@ export default function Board() {
     return () => clearTimeout(t);
   }, [tick]); // eslint-disable-line react-hooks/exhaustive-deps
   const touch = () => { dirty.current = true; setTick((t) => t + 1); };
+  // Keyboard use of the board (WCAG 2.1.1, 2.5.7): Enter or Space opens a
+  // card, arrow keys move it (Shift for bigger steps), so nothing needs a mouse.
+  const cardKey = (e, n) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSel({ kind: "node", id: n.id }); return; }
+    const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    const step = e.shiftKey ? 80 : 20;
+    setPositions((p) => ({ ...p, [n.id]: { x: p[n.id].x + d[0] * step, y: p[n.id].y + d[1] * step } }));
+    touch();
+  };
+  // A card reached with Tab is panned into view if it is off screen.
+  const showCard = (el) => {
+    const b = boardRef.current?.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    if (!b || (r.left >= b.left && r.right <= b.right && r.top >= b.top && r.bottom <= b.bottom)) return;
+    setView((v) => ({ ...v, x: v.x + (b.left + b.width / 2) - (r.left + r.width / 2), y: v.y + (b.top + b.height / 2) - (r.top + r.height / 2) }));
+  };
+  const addLink = (from, to) => {
+    const id = Math.random().toString(36).slice(2, 10);
+    setLinks((ls) => [...ls, { id, from, to, label: "", by: getIdentity().name }]);
+    setSel({ kind: "link", id });
+    touch();
+  };
 
   // Cards that appear after the board was laid out (new events, sources or
   // conflicts) get a default position.
   useEffect(() => {
     const missing = [...graph.nodes.keys()].filter((id) => !positions[id]);
+    // A person record's card takes the place of the name card it replaced,
+    // and stays open if that card was open.
+    const was = (id) => {
+      const rec = graph.nodes.get(id)?.record;
+      return rec ? [rec.name, ...(rec.aliases ?? [])].map((x) => `p:${x}`).find((old) => positions[old]) : null;
+    };
+    if (sel?.kind === "node" && !graph.nodes.has(sel.id) && sel.id.startsWith("p:")) {
+      const now = [...graph.nodes.values()].find((x) => x.record && [x.record.name, ...(x.record.aliases ?? [])].includes(sel.id.slice(2)));
+      if (now) setSel({ kind: "node", id: now.id });
+    }
     if (!missing.length) return;
     const auto = autoLayout(graph);
-    setPositions((p) => ({ ...p, ...Object.fromEntries(missing.map((id) => [id, auto[id]])) }));
+    setPositions((p) => ({ ...p, ...Object.fromEntries(missing.map((id) => [id, (was(id) && p[was(id)]) || auto[id]])) }));
   }, [graph]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const toWorld = useCallback((cx, cy) => {
@@ -325,12 +396,7 @@ export default function Board() {
         const t = document.elementFromPoint(e.clientX, e.clientY)?.closest("[data-node]")?.dataset.node;
         setLinking(null);
         setHoverTarget(null);
-        if (t && t !== g.from) {
-          const id = Math.random().toString(36).slice(2, 10);
-          setLinks((ls) => [...ls, { id, from: g.from, to: t, label: "", by: getIdentity().name }]);
-          setSel({ kind: "link", id });
-          touch();
-        }
+        if (t && t !== g.from) addLink(g.from, t);
       }
     };
     window.addEventListener("pointermove", move);
@@ -446,11 +512,14 @@ export default function Board() {
           const classes = ["bnode", `bn-${n.type}`, n.type === "note" ? n.ref.color : "", sel?.id === n.id && sel.kind === "node" ? "sel" : "", drag === n.id ? "dragging" : "", related && !related.has(n.id) ? "dim" : "", hoverTarget === n.id ? "link-target" : ""].join(" ");
           return (
             <div key={n.id} data-node={n.id} className={classes} style={{ left: p.x - w / 2, top: p.y, transform: `rotate(${drag === n.id ? 0 : rot}deg)` }}
+              tabIndex={0} role="button" aria-pressed={sel?.id === n.id} aria-roledescription={`${TYPE_NAME[n.type].toLowerCase()} card`} aria-describedby="board-card-help"
+              onKeyDown={(e) => cardKey(e, n)}
+              onFocus={(e) => showCard(e.currentTarget)}
               onPointerDown={(e) => startDrag(e, n.id)}
               onDoubleClick={(e) => { e.stopPropagation(); if (n.type === "source") ctx.openSource(n.ref.id); }}
               title={n.type === "source" ? "Double-click to open the source" : undefined}>
               <span className={`pin ${pinCls}`} />
-              <Card n={n} ctx={ctx} stats={stats[n.id] ?? { events: 0 }} />
+              <Card n={n} ctx={ctx} stats={stats[n.id] ?? { events: 0 }} showPhotos={showPhotos} />
               <span className="handle" title="Drag to another card to connect them with a thread" onPointerDown={(e) => startLink(e, n.id)} />
             </div>
           );
@@ -462,6 +531,7 @@ export default function Board() {
           <button className="btn sm" onClick={() => addNote()}><StickyNote />Note</button>
           <button className="btn sm" onClick={arrange}><LayoutGrid />Arrange</button>
           <button className="btn sm" onClick={() => fit()}><Maximize />Fit</button>
+          {hasPhotos && <button className="btn sm" onClick={togglePhotos} aria-pressed={!showPhotos} title={officeHidden ? "Your office hides photos by default; they are hidden again in each new browser session" : "Hide photos before sharing your screen or showing the board to a witness"}>{showPhotos ? <><EyeOff />Hide photos</> : <><Eye />Show photos</>}</button>}
           <span className="sep" />
           <a className="btn sm" href={`#/case/${ctx.c.id}/timeline`}><ChartGantt />Timeline view</a>
         </div>
@@ -476,6 +546,7 @@ export default function Board() {
         <label><input type="checkbox" checked={layers.derived} onChange={(e) => setLayers({ ...layers, derived: e.target.checked })} />
           <svg viewBox="0 0 24 8"><path d="M1 2 Q12 9 23 2" stroke="#cfc2a8" strokeWidth="1.5" fill="none" /></svg>Record threads</label>
         <label style={{ cursor: "default" }}><svg viewBox="0 0 24 8"><path d="M1 2 Q12 9 23 2" stroke="#d2453a" strokeWidth="2" fill="none" /></svg>Conflict and your threads</label>
+        {manySources && !layers.source && <p className="legend-note">Sources are hidden because this case has {counts.source} of them, which crowds the board. Tick Sources to show them.</p>}
         </>}
       </div>
 
@@ -487,14 +558,15 @@ export default function Board() {
         </div>
       </div>
 
+      <p id="board-card-help" className="sr-only">Enter opens the card. Arrow keys move it; hold Shift for bigger steps. The Timeline and Review tables show the same facts as lists.</p>
       {!sel && !empty && <div className="board-hint glass">Drag to pan · scroll to zoom · pull the red knob onto another card to tie a thread · double-click the board for a note</div>}
       {empty && <div className="board-hint glass">Nothing to pin yet. Add evidence and extract events, or double-click to add a note.</div>}
       {error && <div className="board-ui" style={{ top: 64, left: 14 }}><ErrorNote error={`Board not saved: ${error}`} /></div>}
 
       {(selNode || selLink) && (
         <aside className="inspector" onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-          {selNode && <NodeInspector n={selNode} graph={graph} allNodes={allNodes} links={links} notes={notes} focus={sel.focus}
-            setNotes={(f) => { setNotes(f); touch(); }} onDelete={removeSel} onClose={() => setSel(null)} onSelect={(id) => { setSel({ kind: "node", id }); }} />}
+          {selNode && <NodeInspector n={selNode} showPhotos={showPhotos} graph={graph} allNodes={allNodes} links={links} notes={notes} focus={sel.focus}
+            setNotes={(f) => { setNotes(f); touch(); }} onDelete={removeSel} onClose={() => setSel(null)} onSelect={(id) => { setSel({ kind: "node", id }); }} onLink={addLink} />}
           {selLink && <LinkInspector l={selLink} allNodes={allNodes} ctx={ctx}
             onChange={(patch) => { setLinks((ls) => ls.map((x) => (x.id === selLink.id ? { ...x, ...patch } : x))); touch(); }}
             onDelete={removeSel} onClose={() => setSel(null)} />}
@@ -517,12 +589,29 @@ function Head({ eyebrow, title, onClose, children }) {
   );
 }
 
-function Connected({ id, graph, allNodes, links, onSelect, ctx }) {
+// Tie a thread from this card to another without dragging.
+function TieThread({ id, allNodes, onLink, ctx }) {
+  const [to, setTo] = useState("");
+  if (!onLink) return null;
+  const others = [...allNodes.values()].filter((x) => x.id !== id).sort((a, b) => nodeTitle(a, ctx).localeCompare(nodeTitle(b, ctx)));
+  return (
+    <div className="row" style={{ marginTop: 10 }}>
+      <select aria-label="Card to tie a thread to" value={to} onChange={(e) => setTo(e.target.value)} style={{ flex: 1, minWidth: 0 }}>
+        <option value="">Tie a thread to…</option>
+        {others.map((x) => <option key={x.id} value={x.id}>{TYPE_NAME[x.type]}: {nodeTitle(x, ctx)}</option>)}
+      </select>
+      <button className="btn xs" disabled={!to} onClick={() => { onLink(id, to); setTo(""); }}>Tie</button>
+    </div>
+  );
+}
+
+function Connected({ id, graph, allNodes, links, onSelect, onLink, ctx }) {
+  const tie = <TieThread id={id} allNodes={allNodes} onLink={onLink} ctx={ctx} />;
   const items = [
     ...graph.edges.filter((e) => e.from === id || e.to === id).map((e) => ({ other: e.from === id ? e.to : e.from, kind: e.kind })),
     ...links.filter((l) => l.from === id || l.to === id).map((l) => ({ other: l.from === id ? l.to : l.from, kind: "user", label: l.label })),
   ].filter((x) => allNodes.get(x.other));
-  if (!items.length) return null;
+  if (!items.length) return tie;
   const KIND = { involve: "Involved", cites: "Source", said: "Statement", conflict: "Conflict", user: "Your thread" };
   return (
     <div>
@@ -535,14 +624,15 @@ function Connected({ id, graph, allNodes, links, onSelect, ctx }) {
           </li>
         ))}
       </ul>
+      {tie}
     </div>
   );
 }
 
-function NodeInspector({ n, graph, allNodes, links, notes, setNotes, onDelete, onClose, onSelect, focus }) {
+function NodeInspector({ n, showPhotos, graph, allNodes, links, notes, setNotes, onDelete, onClose, onSelect, onLink, focus }) {
   const ctx = useCase();
   const { busy, error, run } = useAction();
-  const common = { id: n.id, graph, allNodes, links, onSelect, ctx };
+  const common = { id: n.id, graph, allNodes, links, onSelect, onLink, ctx };
   if (n.type === "event") {
     const e = n.ref;
     const patch = (body) => run(async () => { await api.patch(`/api/events/${e.id}`, body); await ctx.reload(); });
@@ -586,9 +676,11 @@ function NodeInspector({ n, graph, allNodes, links, notes, setNotes, onDelete, o
   if (n.type === "person") {
     return (
       <>
-        <Head eyebrow="Person" title={n.name} onClose={onClose} />
+        <Head eyebrow={n.record ? `Person${n.record.role ? ` · ${ROLES[n.record.role]}` : ""}` : "Name in the sources"} title={n.name} onClose={onClose} />
         <div className="inspector-body">
-          <p className="small muted">Name as written in the sources. The same label may refer to different people (for example “Unidentified man”); the board does not resolve identity.</p>
+          {!n.record && <p className="small muted">Name as written in the sources. The same label may refer to different people (for example “Unidentified man”), so it is linked to a person only for the events an approved identification covers.</p>}
+          <PersonRecordPanel n={n} />
+          <PersonPhotoPanel name={n.name} showPhotos={showPhotos} />
           <Connected {...common} />
         </div>
       </>

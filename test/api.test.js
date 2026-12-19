@@ -7,12 +7,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const PORT = 8790 + Math.floor(Math.random() * 100);
+const PORT = await freePort();
 const BASE = `http://localhost:${PORT}`;
 let server;
 let dataDir;
 
-import { DDA, PARA, SUP, FIRM, OUTSIDER, VIEWER, as } from "./helpers.js";
+import { DDA, PARA, SUP, FIRM, OUTSIDER, VIEWER, as, freePort } from "./helpers.js";
 
 async function call(method, url, body, who = DDA) {
   const res = await fetch(BASE + url, {

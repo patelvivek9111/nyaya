@@ -102,7 +102,7 @@ export function SignIn({ onSignedIn }) {
           {sso && (
             <>
               <div className="or-line small muted"><span>or</span></div>
-              <a className="btn sso-btn" href="/api/auth/sso/start">Sign in with {sso.name}</a>
+              {(sso.providers ?? [{ name: sso.name, start: "/api/auth/sso/start" }]).map((p) => <a key={p.start} className="btn sso-btn" href={p.start}>Sign in with {p.name}</a>)}
             </>
           )}
           <p className="small muted">Accounts are created by your office administrator. Five wrong passwords or codes lock an account for 15 minutes. You are signed out after 30 minutes without activity.</p>

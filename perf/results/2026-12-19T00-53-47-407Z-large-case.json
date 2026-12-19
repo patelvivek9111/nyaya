@@ -1,0 +1,75 @@
+{
+  "at": "2026-12-19T00:53:47.407Z",
+  "docs": 300,
+  "words": 58423,
+  "transcriptHours": 3.5,
+  "node": "v22.23.5",
+  "platform": "win32",
+  "steps": {
+    "upload (per doc)": {
+      "n": 6,
+      "total": 48,
+      "p50": 9,
+      "p95": 10,
+      "max": 10
+    },
+    "analyze (per doc)": {
+      "n": 30,
+      "total": 164,
+      "p50": 5,
+      "p95": 6,
+      "max": 9
+    },
+    "analyze requests": "30 requests",
+    "contradiction scan": 42.40660000000025,
+    "open case (GET)": 57.55479999999989,
+    "case contents": {
+      "responseMB": 1.7,
+      "passages": 5928,
+      "events": 595,
+      "contradictions": 0,
+      "assertions": 595
+    },
+    "ledger (GET)": 1.7118000000000393,
+    "board threads (GET)": 3.680000000000291,
+    "search": {
+      "n": 10,
+      "total": 126,
+      "p50": 11,
+      "p95": 19,
+      "max": 19
+    },
+    "ask (offline)": {
+      "n": 5,
+      "total": 135,
+      "p50": 27,
+      "p95": 29,
+      "max": 29
+    },
+    "case report export": 30.51839999999993,
+    "memory MB": {
+      "start": 111,
+      "after upload": 129,
+      "after analyze": 135,
+      "after scan": 136,
+      "end": 143
+    },
+    "data folder": "7.8 MB"
+  },
+  "errors": [],
+  "memoryMB": {
+    "start": 111,
+    "after upload": 129,
+    "after analyze": 135,
+    "after scan": 136,
+    "end": 143
+  },
+  "caseData": {
+    "responseMB": 1.7,
+    "passages": 5928,
+    "events": 595,
+    "contradictions": 0,
+    "assertions": 595
+  },
+  "dataMB": 7.8
+}
