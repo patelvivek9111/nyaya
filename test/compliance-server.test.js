@@ -229,6 +229,32 @@ test("the API rate limit answers 429 with Retry-After", async () => {
   await stop(child);
 });
 
+test("the rate limit counts each signed-in person on their own, and forged cookies by address", async () => {
+  const p = await port();
+  const child = await start({ PORT: String(p), NYAYA_DATA_DIR: dataDir("rate-people"), NYAYA_RATE_LIMIT: "60" });
+  const B = `http://localhost:${p}`;
+  const login = async (username) => {
+    const r = await fetch(`${B}/api/auth/login`, { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "nyaya" }, body: JSON.stringify({ username, password: DEMO_PASSWORD }) });
+    return r.headers.getSetCookie().map((c) => c.split(";")[0]).find((c) => c.startsWith("nyaya_session="));
+  };
+  const a = await login("kdavis");
+  const b = await login("amendoza");
+  const me = (cookie) => fetch(`${B}/api/auth/me`, { headers: { Cookie: cookie } });
+  // The first person uses up their whole minute from this address...
+  let last;
+  for (let i = 0; i < 61; i++) last = await me(a);
+  assert.equal(last.status, 429);
+  // ...and a colleague at the same address is not affected.
+  assert.equal((await me(b)).status, 200);
+  // Made-up session cookies are counted by address, so rotating them does
+  // not get round the limit (the two sign-ins above used 2 of the 60).
+  const codes = [];
+  for (let i = 0; i < 60; i++) codes.push((await me(`nyaya_session=forged-${i}`)).status);
+  assert.equal(codes.at(-1), 429);
+  assert.ok(codes.slice(0, 50).every((c) => c === 401));
+  await stop(child);
+});
+
 test("concurrent session limit: a new sign-in ends the oldest sessions beyond it (AC-10)", async () => {
   const p = await port();
   const child = await start({ PORT: String(p), NYAYA_DATA_DIR: dataDir("sessions"), NYAYA_MAX_SESSIONS: "2" });

@@ -454,7 +454,7 @@ export function report(officeId) {
   const scanFailing = scan.stats.lastErrorAt && (!scan.stats.lastOkAt || scan.stats.lastErrorAt > scan.stats.lastOkAt);
   add("SI-3", "Uploads", "Virus and malware scanning", !sc ? "fail" : scanFailing ? "fail" : "ok",
     !sc ? "Uploads are not scanned. Set NYAYA_CLAMAV or NYAYA_SCAN_COMMAND." : scanFailing ? `The scanner is failing (${scan.stats.lastError}); uploads are refused until it works.` : `Every upload is scanned (${sc.kind === "clamav" ? "ClamAV" : "scan command"}); ${scan.stats.scanned} scanned and ${scan.stats.blocked} blocked since the server started.`);
-  add("SC-5", "Availability", "Request rate limit", "ok", `${RATE_LIMIT} API requests a minute per address.`);
+  add("SC-5", "Availability", "Request rate limit", "ok", `${RATE_LIMIT} API requests a minute for each signed-in person, and per address for anything before sign-in.`);
   for (const [ref, control, detail] of ORGANISATIONAL) add(ref, "Agency", control, "agency", detail);
   const alerts = store.all("audit").filter((e) => e.action === "security.alert" && (e.caseId === "system" || e.caseId === `office:${officeId}`)).slice(-20).reverse()
     .map((e) => ({ at: e.at, title: e.detail?.title, message: e.detail?.message }));
@@ -473,12 +473,18 @@ const ORGANISATIONAL = [
 ];
 
 // ---------------------------------------------------------------------------
-// Rate limiting (SC-5): a fixed one-minute window per client address.
+// Rate limiting (SC-5): a fixed one-minute window per signed-in person, or
+// per client address before sign-in.
 
 const hits = new Map();
+// A signed-in request counts against that person's own allowance, so a whole
+// office behind one network address (NAT or a proxy) does not share one
+// budget. Anything without a valid session (sign-in attempts, SCIM, forged or
+// expired cookies) counts against the client address. Runs after the session
+// middleware, which sets req.user only for a live session.
 export function rateLimit(req, res, next) {
   const now = Date.now();
-  const k = req.ip ?? req.socket.remoteAddress ?? "unknown";
+  const k = req.user?.id ? `user:${req.user.id}` : `addr:${req.ip ?? req.socket.remoteAddress ?? "unknown"}`;
   let h = hits.get(k);
   if (!h || now - h.start >= 60e3) { h = { start: now, n: 0 }; hits.set(k, h); }
   h.n += 1;

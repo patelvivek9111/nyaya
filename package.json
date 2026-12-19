@@ -15,6 +15,7 @@
     "test:integration": "node --disable-warning=ExperimentalWarning --test \"tests/integration/*.test.js\"",
     "test:security": "node --disable-warning=ExperimentalWarning --test \"tests/security/*.test.js\"",
     "pentest": "node --disable-warning=ExperimentalWarning security/pentest.mjs",
+    "perf:large": "node --disable-warning=ExperimentalWarning perf/large-case.mjs",
     "rotate-key": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/rotate-key.js",
     "restore": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/restore.js",
     "bench": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning bench/run.js",

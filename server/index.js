@@ -85,8 +85,6 @@ for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => { store.flush(); 
 
 const app = express();
 app.disable("x-powered-by");
-app.use("/api", compliance.rateLimit);
-app.use(express.json({ limit: "2mb" }));
 // Behind a TLS-terminating proxy, NYAYA_TRUST_PROXY (e.g. "1" or "loopback")
 // lets req.secure and req.ip reflect the proxy's X-Forwarded-* headers.
 if (process.env.NYAYA_TRUST_PROXY) app.set("trust proxy", /^\d+$/.test(process.env.NYAYA_TRUST_PROXY) ? Number(process.env.NYAYA_TRUST_PROXY) : process.env.NYAYA_TRUST_PROXY);
@@ -112,6 +110,10 @@ app.use((req, res, next) => {
   next();
 });
 app.use(auth.sessionMiddleware);
+// After the session is known, so signed-in people are limited one by one.
+app.use("/api", compliance.rateLimit);
+// Bodies are read only after the limit, so a flood is refused before any work.
+app.use(express.json({ limit: "2mb" }));
 app.use("/api", auth.csrfGuard);
 // Everything under /api needs a signed-in user, except status and sign-in.
 const OPEN = new Set(["/status", "/auth/login", "/auth/mfa", "/auth/demo", "/auth/sso/start", "/auth/sso/callback", "/auth/saml/start", "/auth/saml/acs", "/auth/saml/metadata"]);
@@ -1452,12 +1454,11 @@ app.post("/api/sources/:id/transcript", upload.single("file"), wrap(async (req, 
   res.json(s);
 }));
 
-app.post("/api/sources/:id/analyze", wrap(async (req, res) => {
-  const s = need("sources", req.params.id);
-  if (s.status !== "processed") throw bad(`Source is "${s.status}" and has no indexed text to analyse.`);
-  const c = need("cases", s.caseId);
+// Extract assertion and event candidates from one source. Items already in
+// the case are not added again, and items a person rejected or removed stay
+// out. Marks the source with when it was last analysed.
+async function analyzeSource(req, c, s, spend) {
   const { sources, passages } = liveData(c.id);
-  const spend = newSpend();
   const result = await metered(c.id, "extraction", actor(req), () => ai.extractFromSource({ caseRec: c, sources, source: s, passages }), spend);
   const priorA = store.all("assertions", { caseId: c.id });
   const existingText = new Set(priorA.map((a) => a.text.toLowerCase()));
@@ -1473,6 +1474,7 @@ app.post("/api/sources/:id/analyze", wrap(async (req, res) => {
   let skippedRejected = 0;
   for (const a of result.assertions) {
     if (existingText.has(a.text.toLowerCase())) { if (rejectedText.has(a.text.toLowerCase())) skippedRejected++; continue; }
+    existingText.add(a.text.toLowerCase());
     store.insert("assertions", { caseId: c.id, text: a.text, attributedTo: a.attributed_to, kind: a.kind, method, model: result.model, confidence: a.confidence, support: a.passage_ids, conflicts: [], status: "unreviewed", history: [], createdAt: new Date().toISOString(), createdBy: actor(req).name, fromSource: s.id }, { persist: false });
     nA++;
   }
@@ -1483,9 +1485,62 @@ app.post("/api/sources/:id/analyze", wrap(async (req, res) => {
     store.insert("events", { caseId: c.id, title: e.title, date: e.date, time: e.time, supports: e.passage_ids.map((id) => ({ passageId: id, claimedTime: e.time_text })), state: "unreviewed", location: e.location, actors: e.actors, note: "", method, model: result.model, createdAt: new Date().toISOString(), createdBy: actor(req).name, fromSource: s.id }, { persist: false });
     nE++;
   }
+  store.update("sources", s.id, { analyzedAt: new Date().toISOString() });
   store.audit(c.id, actor(req), "source.analyzed", s.id, { mode: result.mode, model: result.model, assertions: nA, events: nE, skippedRejected }, { persist: false });
+  return { mode: result.mode, model: result.model, assertions: nA, events: nE, skippedRejected };
+}
+
+app.post("/api/sources/:id/analyze", wrap(async (req, res) => {
+  const s = need("sources", req.params.id);
+  if (s.status !== "processed") throw bad(`Source is "${s.status}" and has no indexed text to analyse.`);
+  const c = need("cases", s.caseId);
+  const spend = newSpend();
+  const r = await analyzeSource(req, c, s, spend);
   store.save();
-  res.json({ mode: result.mode, model: result.model, assertions: nA, events: nE, skippedRejected, cost: spendOut(spend) });
+  res.json({ ...r, cost: spendOut(spend) });
+}));
+
+// Analyse every processed source not analysed yet, a few at a time: the page
+// calls this again until nothing is left, so a long run shows progress, can
+// be stopped between batches and never outlives one HTTP request. A source
+// analysed before analyzedAt existed counts as analysed if the audit log says so.
+const ANALYZE_BATCH = 10;
+function unanalyzed(caseId) {
+  const done = new Set(store.all("audit", { caseId }).filter((e) => e.action === "source.analyzed").map((e) => e.target));
+  return store.all("sources", { caseId }).filter((s) => s.status === "processed" && !s.analyzedAt && !done.has(s.id));
+}
+app.get("/api/cases/:id/analyze-all", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  res.json({ remaining: unanalyzed(c.id).length });
+}));
+app.post("/api/cases/:id/analyze-all", wrap(async (req, res) => {
+  const c = need("cases", req.params.id);
+  const todo = unanalyzed(c.id);
+  const batch = todo.slice(0, ANALYZE_BATCH);
+  const spend = newSpend();
+  const out = { analyzed: 0, assertions: 0, events: 0, skippedRejected: 0, failed: [], mode: null, model: null };
+  for (const [i, s] of batch.entries()) {
+    progress.report({ phase: "extracting", label: `Extracting from ${s.name}`, done: i, total: batch.length });
+    try {
+      const r = await analyzeSource(req, c, s, spend);
+      out.analyzed++;
+      out.assertions += r.assertions;
+      out.events += r.events;
+      out.skippedRejected += r.skippedRejected;
+      out.mode = r.mode;
+      out.model = r.model;
+    } catch (err) {
+      // Claude busy or unreachable (or anything unexpected): stop the batch and
+      // leave the rest for the next call. Only a problem with this one source
+      // (a 4xx answer) marks it, so one bad file does not block the others.
+      const perSource = err.status >= 400 && err.status < 500 && err.status !== 429;
+      if (!perSource) { if (!out.analyzed && !out.failed.length) throw err; out.stopped = err.message; break; }
+      out.failed.push({ id: s.id, name: s.name, error: err.message });
+      store.update("sources", s.id, { analyzedAt: new Date().toISOString(), analyzeError: err.message });
+    }
+  }
+  store.save();
+  res.json({ ...out, remaining: Math.max(0, todo.length - batch.length), cost: spendOut(spend) });
 }));
 
 // ---------------------------------------------------------------------------

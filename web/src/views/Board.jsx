@@ -202,6 +202,9 @@ function Card({ n, ctx, stats, showPhotos }) {
 
 const PIN = { person: "", event: "brass", source: "steel", conflict: "brass", note: "" };
 
+// Above this many sources the board starts with the Sources layer off.
+const BIG_BOARD_SOURCES = 150;
+
 export default function Board() {
   const ctx = useCase();
   const saved = ctx.c.board ?? { positions: {}, notes: [], links: [] };
@@ -211,7 +214,20 @@ export default function Board() {
   const [positions, setPositions] = useState(() => ({ ...autoLayout(graph), ...saved.positions }));
   const [view, setView] = useState({ x: 0, y: 0, k: 0.7 });
   const [sel, setSel] = useState(null);
-  const [layers, setLayers] = useState({ person: true, event: true, source: true, conflict: true, note: true, derived: true });
+  // On a big case the source cards crowd out everything else, so sources
+  // start hidden there. The choice is remembered per case in
+  // this browser (layer names only, no case content).
+  const manySources = (ctx.sources ?? []).length > BIG_BOARD_SOURCES;
+  const layerKey = `nyaya.board.layers.${ctx.c.id}`;
+  const [layers, setLayersState] = useState(() => {
+    const dflt = { person: true, event: true, source: !manySources, conflict: true, note: true, derived: true };
+    try { return { ...dflt, ...JSON.parse(localStorage.getItem(layerKey) || "{}") }; } catch { return dflt; }
+  });
+  const setLayers = (next) => setLayersState((cur) => {
+    const v = typeof next === "function" ? next(cur) : next;
+    try { localStorage.setItem(layerKey, JSON.stringify(v)); } catch { /* private mode */ }
+    return v;
+  });
   const [drag, setDrag] = useState(null);
   const [linking, setLinking] = useState(null);
   const [hoverTarget, setHoverTarget] = useState(null);
@@ -530,6 +546,7 @@ export default function Board() {
         <label><input type="checkbox" checked={layers.derived} onChange={(e) => setLayers({ ...layers, derived: e.target.checked })} />
           <svg viewBox="0 0 24 8"><path d="M1 2 Q12 9 23 2" stroke="#cfc2a8" strokeWidth="1.5" fill="none" /></svg>Record threads</label>
         <label style={{ cursor: "default" }}><svg viewBox="0 0 24 8"><path d="M1 2 Q12 9 23 2" stroke="#d2453a" strokeWidth="2" fill="none" /></svg>Conflict and your threads</label>
+        {manySources && !layers.source && <p className="legend-note">Sources are hidden because this case has {counts.source} of them, which crowds the board. Tick Sources to show them.</p>}
         </>}
       </div>
 
