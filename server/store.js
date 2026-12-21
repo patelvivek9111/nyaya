@@ -31,14 +31,14 @@ const COLLECTIONS = [
   "cases", "sources", "passages", "assertions", "events", "issues", "contradictions", "disclosures",
   "audit", "qa", "tables", "documents", "revisions", "office_templates", "precedents", "incoming",
   "threads", "messages", "ledger",
-  "chargeAnalyses", "lawCache",
+  "chargeAnalyses", "lawCache", "extractParts",
 ];
 
 const PREFIX = {
   offices: "OFF", users: "USR", sessions: "SES",
   cases: "CASE", sources: "SRC", passages: "P", assertions: "AS", events: "EV", issues: "ISS", contradictions: "CX", disclosures: "DQ",
   audit: "AU", qa: "QA", tables: "RT", documents: "DOC", revisions: "REV", office_templates: "TPL", precedents: "PRE", incoming: "IN",
-  threads: "TH", messages: "MSG", ledger: "LG",
+  threads: "TH", messages: "MSG", ledger: "LG", extractParts: "XP",
 };
 
 let db = null; // { collection: [records] } in memory

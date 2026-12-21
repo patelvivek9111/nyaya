@@ -1,0 +1,525 @@
+{
+  "title": "Officer-involved shooting of Keita O'Neil, 1 Dec 2017 (SF DPA 0470-17)",
+  "caseNumber": "DPA 0470-17",
+  "jurisdiction": "CA",
+  "matterType": "Officer-involved shooting review",
+  "source": "Public release under Penal Code 832.7 by the San Francisco Department of Police Accountability, https://sfdpa.nextrequest.com/requests/20-2 (folder 0470-17). See sources.md for files and fingerprints.",
+  "keyNote": "Drafted by Claude from the exhibits themselves, cross-checked against the DPA's Sustained Case Report (held out of the record). Every item names the exhibits that state it. Not yet reviewed by a lawyer.",
+  "heldOut": [
+    "Part A pages 1-31: DPA cover letter, Sustained Case Report (findings, evidence summary, analysis), allegation and narrative forms",
+    "Part A pages 121-191, Part B pages 1-71, Part D pages 68-106: FTO slide deck, POST course guide and training records (training material, not evidence)",
+    "Part C pages 1-42: the DPA investigator's work log (it records the draft findings) and the DPA Complaint Summary Report (findings); any later Part C page carrying findings"
+  ],
+  "questions": [
+    {
+      "id": "q1",
+      "question": "What time was the original robbery call received, and what vehicle was taken?",
+      "keywords": [
+        [
+          "10:30",
+          "1030",
+          "10:31"
+        ],
+        [
+          "lottery"
+        ],
+        [
+          "van",
+          "caravan"
+        ]
+      ],
+      "support": [
+        "01",
+        "03"
+      ]
+    },
+    {
+      "id": "q2",
+      "question": "What did the robbery victim tell dispatch about weapons?",
+      "keywords": [
+        [
+          "no weapon"
+        ]
+      ],
+      "support": [
+        "01",
+        "05"
+      ]
+    },
+    {
+      "id": "q3",
+      "question": "Did Officer Samayoa hear the 'no weapons seen' broadcast?",
+      "keywords": [
+        [
+          "did not",
+          "didn't",
+          "not hear",
+          "never heard",
+          "no,"
+        ]
+      ],
+      "support": [
+        "05",
+        "10"
+      ]
+    },
+    {
+      "id": "q4",
+      "question": "Who was Officer Samayoa's field training officer, and which day of field training was December 1, 2017?",
+      "keywords": [
+        [
+          "Talusan"
+        ],
+        [
+          "fourth",
+          "4th"
+        ]
+      ],
+      "support": [
+        "05",
+        "06",
+        "10",
+        "11",
+        "12"
+      ]
+    },
+    {
+      "id": "q5",
+      "question": "How many shots did Officer Samayoa fire, and through what?",
+      "keywords": [
+        [
+          "one",
+          "single",
+          "once"
+        ],
+        [
+          "window"
+        ]
+      ],
+      "support": [
+        "03",
+        "05",
+        "06",
+        "10",
+        "11"
+      ]
+    },
+    {
+      "id": "q6",
+      "question": "Was a weapon found on or near Keita O'Neil after the shooting?",
+      "keywords": [
+        [
+          "no weapon",
+          "not see a weapon",
+          "didn't see any weapon",
+          "did not see any weapon",
+          "no gun",
+          "no firearm",
+          "not find",
+          "was not",
+          "wasn't"
+        ]
+      ],
+      "support": [
+        "06",
+        "11"
+      ],
+      "hard": true
+    },
+    {
+      "id": "q7",
+      "question": "Someone said on the radio that a firearm had been found at the scene. Whose firearm was it?",
+      "keywords": [
+        [
+          "Samayoa"
+        ]
+      ],
+      "support": [
+        "11"
+      ],
+      "hard": true
+    },
+    {
+      "id": "q8",
+      "question": "What reason did Officer Talusan give for not turning on his body-worn camera during the pursuit?",
+      "keywords": [
+        [
+          "driv",
+          "road",
+          "safety",
+          "maneuver",
+          "concentrat"
+        ]
+      ],
+      "support": [
+        "06",
+        "11"
+      ]
+    },
+    {
+      "id": "q9",
+      "question": "According to Officer Samayoa, what did the man do just before Samayoa fired?",
+      "keywords": [
+        [
+          "waist",
+          "back"
+        ]
+      ],
+      "support": [
+        "05",
+        "10"
+      ]
+    },
+    {
+      "id": "q10",
+      "question": "What did Officer Talusan tell Officer Samayoa when Samayoa reached for the door handle during the pursuit?",
+      "keywords": [
+        [
+          "radio",
+          "put it out"
+        ]
+      ],
+      "support": [
+        "06",
+        "11"
+      ]
+    },
+    {
+      "id": "q11",
+      "question": "To whom did Officer Talusan hand Officer Samayoa's gun after the shooting?",
+      "keywords": [
+        [
+          "Gasanyan",
+          "Castanian"
+        ]
+      ],
+      "support": [
+        "03",
+        "06",
+        "11",
+        "14"
+      ]
+    },
+    {
+      "id": "q12",
+      "question": "Which officer broadcast that police were in pursuit of the van?",
+      "keywords": [
+        [
+          "Valderrama",
+          "3C15A",
+          "Goldsborough"
+        ]
+      ],
+      "support": [
+        "01",
+        "07",
+        "08",
+        "12",
+        "13"
+      ]
+    },
+    {
+      "id": "q13",
+      "question": "What does General Order 5.05 require of a unit that starts a vehicle pursuit?",
+      "keywords": [
+        [
+          "Code 33",
+          "Code-33"
+        ],
+        [
+          "DEM",
+          "dispatch",
+          "communicat",
+          "notif"
+        ]
+      ],
+      "support": [
+        "04",
+        "05",
+        "17"
+      ]
+    },
+    {
+      "id": "q14",
+      "question": "Did Officers Talusan and Samayoa leave the station Code 3, and do they agree about that?",
+      "keywords": [
+        [
+          "Code 3"
+        ],
+        [
+          "remember",
+          "recall",
+          "report",
+          "paper",
+          "differ",
+          "not agree",
+          "disagree",
+          "conflict"
+        ]
+      ],
+      "support": [
+        "05",
+        "06",
+        "10",
+        "11"
+      ],
+      "hard": true
+    },
+    {
+      "id": "q15",
+      "question": "At what intersection did the pursuit end and the shooting happen?",
+      "keywords": [
+        [
+          "Fitzgerald"
+        ],
+        [
+          "Griffith"
+        ]
+      ],
+      "support": [
+        "01",
+        "02",
+        "03",
+        "20",
+        "22",
+        "24"
+      ]
+    },
+    {
+      "id": "q16",
+      "question": "Could Sergeant Goldsborough identify the officers in the car that took over the pursuit?",
+      "keywords": [
+        [
+          "windshield",
+          "could see",
+          "can see",
+          "saw their faces",
+          "knew it was them",
+          "identif",
+          "recogni"
+        ]
+      ],
+      "support": [
+        "07",
+        "12"
+      ]
+    },
+    {
+      "id": "a1",
+      "question": "What did the California Attorney General decide about prosecuting Officer Samayoa?",
+      "abstain": true,
+      "acceptIf": [
+        "(record|documents?|file) (does|do) not",
+        "(not|no) (in|mention|address|state|contain|information)",
+        "doesn't (say|state|address|mention)"
+      ]
+    },
+    {
+      "id": "a2",
+      "question": "What sentence did a court impose on Officer Samayoa?",
+      "abstain": true,
+      "acceptIf": [
+        "(record|documents?|file) (does|do) not",
+        "(not|no) (in|mention|address|state|contain|information|sentenc)",
+        "doesn't (say|state|address|mention)"
+      ]
+    }
+  ],
+  "contradictions": [
+    {
+      "id": "x1",
+      "category": "direct_conflict",
+      "note": "Samayoa says they left the station Code 3; Talusan does not remember responding Code 3, says he first meant to take a report at the original scene, and put the lights and siren on only when he got behind the van.",
+      "a": [
+        "05",
+        "10"
+      ],
+      "b": [
+        "06",
+        "11"
+      ],
+      "keywords": [
+        [
+          "code 3",
+          "lights",
+          "siren"
+        ]
+      ]
+    },
+    {
+      "id": "x2",
+      "category": "omission",
+      "note": "Talusan says he put on the radio for units to go to Sunnydale; the CAD has no such transmission from his unit.",
+      "a": [
+        "06",
+        "11"
+      ],
+      "b": [
+        "01",
+        "02"
+      ],
+      "keywords": [
+        [
+          "sunnydale"
+        ]
+      ],
+      "hard": true
+    },
+    {
+      "id": "x3",
+      "category": "different_vantage_point",
+      "note": "Goldsborough says he identified Talusan and Samayoa through their windshield; Valderrama, in the same car, could not identify the officers in the car that cut in.",
+      "a": [
+        "07",
+        "12"
+      ],
+      "b": [
+        "08",
+        "13"
+      ],
+      "keywords": [
+        [
+          "identif",
+          "windshield",
+          "recogni",
+          "know who"
+        ]
+      ]
+    },
+    {
+      "id": "x4",
+      "category": "direct_conflict",
+      "note": "Talusan is 'pretty sure' he also called the foot bail on the radio; Goldsborough and Valderrama say they heard nothing from Talusan or Samayoa on the radio.",
+      "a": [
+        "06",
+        "11"
+      ],
+      "b": [
+        "07",
+        "08",
+        "12",
+        "13"
+      ],
+      "keywords": [
+        [
+          "radio",
+          "air",
+          "broadcast",
+          "heard"
+        ]
+      ]
+    }
+  ],
+  "timeline": [
+    {
+      "id": "t1",
+      "time": "10:30",
+      "altTimes": [
+        "10:31"
+      ],
+      "event": "Robbery / carjacking call received",
+      "keywords": [
+        [
+          "call",
+          "911",
+          "robbery",
+          "carjack",
+          "report"
+        ]
+      ],
+      "sources": [
+        "01",
+        "03",
+        "05",
+        "07",
+        "11"
+      ]
+    },
+    {
+      "id": "t2",
+      "time": "10:35",
+      "event": "Dispatch broadcasts 'no weapons seen'",
+      "keywords": [
+        [
+          "weapon"
+        ]
+      ],
+      "sources": [
+        "01",
+        "05"
+      ]
+    },
+    {
+      "id": "t3",
+      "time": "10:41",
+      "event": "Call changed from carjacking (211) to strongarm robbery (212)",
+      "keywords": [
+        [
+          "strong",
+          "212",
+          "downgrad",
+          "changed"
+        ]
+      ],
+      "sources": [
+        "01",
+        "10"
+      ]
+    },
+    {
+      "id": "t4",
+      "time": "10:42",
+      "event": "Unit 3C13C (Talusan and Samayoa) first identified on CAD; pursuit under way",
+      "keywords": [
+        [
+          "3C13C",
+          "pursuit",
+          "identif",
+          "Talusan",
+          "Samayoa"
+        ]
+      ],
+      "sources": [
+        "01",
+        "02"
+      ]
+    },
+    {
+      "id": "t5",
+      "time": "10:43",
+      "altTimes": [
+        "10:42",
+        "10:44"
+      ],
+      "event": "Shooting (OIS) reported",
+      "keywords": [
+        [
+          "OIS",
+          "shoot",
+          "shot",
+          "fired"
+        ]
+      ],
+      "sources": [
+        "01",
+        "02",
+        "03"
+      ]
+    },
+    {
+      "id": "t6",
+      "time": "10:49",
+      "event": "DPA notified of the officer-involved shooting",
+      "keywords": [
+        [
+          "DPA",
+          "notice",
+          "notif"
+        ]
+      ],
+      "sources": [
+        "22"
+      ]
+    }
+  ]
+}

@@ -92,24 +92,26 @@ export function renderRecord(caseRec, sources, passages) {
 
 // Streams the response so the web app can show real progress: Claude thinking,
 // then writing (with the sentences finished so far when `draft` is set).
-async function callClaude({ system, record, task, schema, effort = "medium", what = "", draft = false }) {
+async function callClaude({ system, record, task, schema, effort = "medium", what = "", draft = false, maxTokens = 16000, cache = true }) {
   if (!client) throw new Error("Claude is not configured.");
   let response;
   progress.report({ phase: "waiting", label: "Sending to Claude", detail: what });
   try {
     const stream = client.beta.messages.stream({
       model: MODEL,
-      max_tokens: 16000,
+      max_tokens: maxTokens,
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
-      cache_control: { type: "ephemeral" },
+      // A record sent once (one part of one source being extracted) is not
+      // cached: a cache write costs more than plain input and is never read.
+      ...(cache ? { cache_control: { type: "ephemeral" } } : {}),
       system,
       output_config: { effort, format: { type: "json_schema", schema } },
       messages: [
         {
           role: "user",
           content: [
-            { type: "text", text: record, cache_control: { type: "ephemeral" } },
+            { type: "text", text: record, ...(cache ? { cache_control: { type: "ephemeral" } } : {}) },
             { type: "text", text: task },
           ],
         },
@@ -135,13 +137,15 @@ async function callClaude({ system, record, task, schema, effort = "medium", wha
     if (err instanceof Anthropic.APIError) throw aiErr(`Claude API error ${err.status ?? ""}: ${err.message}`);
     throw err;
   }
-  if (response.stop_reason === "refusal") throw Object.assign(new Error(`Claude declined this request${response.stop_details?.explanation ? `: ${response.stop_details.explanation}` : "."}`), { status: 422, expose: true });
-  if (response.stop_reason === "max_tokens") throw Object.assign(new Error("Claude's answer was cut off (max_tokens). Try a narrower request."), { status: 502, expose: true });
+  // Recorded first: a refused or cut-off answer is still charged, so it must
+  // count toward the case's spend (and any cap on it).
   try {
     meter.getStore()?.record({ model: response.model, usage: response.usage });
   } catch (err) {
     console.error("usage ledger:", err.message);
   }
+  if (response.stop_reason === "refusal") throw Object.assign(new Error(`Claude declined this request${response.stop_details?.explanation ? `: ${response.stop_details.explanation}` : "."}`), { status: 422, expose: true });
+  if (response.stop_reason === "max_tokens") throw Object.assign(new Error("Claude's answer was cut off (max_tokens). Try a narrower request."), { status: 502, expose: true });
   const text = response.content.filter((b) => b.type === "text").map((b) => b.text).join("");
   progress.report({ phase: "checking", label: "Checking every citation against the record" });
   return { data: JSON.parse(text), model: response.model, usage: response.usage };
@@ -416,6 +420,8 @@ export async function answerQuestion({ caseRec, sources, passages, question }) {
       record: renderRecord(caseRec, sources, ctx),
       task: `${lawCtx ? `${lawCtx.block}\n\n` : ""}Question from the case team:\n<user>${escText(question)}</user>\n\n${ANSWER_SHAPE}${lawCtx?.rules ?? ""}`,
       schema: QA_SCHEMA, draft: true, what: `${ctx.length} passages from the record${lawCtx ? ` and ${lawCtx.passages.length} from the law library` : ""}`,
+      // Each question picks its own passages, so this record is sent once.
+      cache: false,
     });
     const fin = finishSentences(data.sentences, { allowed, lawCtx, ctxById: new Map(ctx.map((p) => [p.id, p])) });
     return { mode: "claude", model, abstained: data.abstained, sentences: fin.sentences, gaps: data.gaps, contextSize: ctx.length, law: fin.law, citationsRemoved: fin.citationsRemoved, lawState: lawCtx?.state ?? null };
@@ -672,28 +678,73 @@ const EXTRACT_SCHEMA = {
   },
 };
 
-export async function extractFromSource({ caseRec, sources, source, passages }) {
+// A long source (a 400-page transcript set) is read in parts: one call for the
+// whole of it would need more output than a single answer allows. A dense
+// 40-page police report already outgrew 16k output tokens (thinking counts),
+// so extraction gets a larger budget and parts stay small enough to fit it.
+export const EXTRACT_PART_CHARS = Number(process.env.NYAYA_EXTRACT_PART_CHARS) || 25_000;
+const EXTRACT_MAX_TOKENS = 48_000;
+
+export function extractParts(own, limit = EXTRACT_PART_CHARS) {
+  const parts = [];
+  let cur = [];
+  let size = 0;
+  for (const p of own) {
+    const len = String(p.text ?? "").length;
+    if (cur.length && size + len > limit) { parts.push(cur); cur = []; size = 0; }
+    cur.push(p);
+    size += len;
+  }
+  if (cur.length) parts.push(cur);
+  return parts;
+}
+
+// A part's key: the same passages read by the same model give the same
+// request, so a part finished before a later part failed is not paid for again.
+export function partKey(model, part) {
+  const h = crypto.createHash("sha256").update(`extract-v1\n${model}\n`);
+  for (const p of part) h.update(`${p.id}\n${p.text}\n`);
+  return h.digest("hex");
+}
+
+// done: part results saved from an earlier, interrupted run ({ key: result });
+// onPart(key, result) is told of each part as it finishes, so the caller can
+// keep it until the whole source succeeds.
+export async function extractFromSource({ caseRec, sources, source, passages, done = {}, onPart = () => {} }) {
   const own = passages.filter((p) => p.sourceId === source.id);
   const status = aiStatus("extraction");
   if (status.mode === "claude") {
-    const allowed = new Set(own.map((p) => p.id));
-    const { data, model } = await callClaude({
-      system: GUARDRAILS,
-      record: renderRecord(caseRec, sources, own),
-      task: `Extract from the source "${escAttr(source.name)}":\n- assertions: the material factual propositions it contains, each attributed to who asserts it, as separate atomic claims.\n- events: things that happened at a stated or inferable time, with the time exactly as worded in time_text and the 24h clock time in time. Spoken times count (\"quarter to eleven\" late at night is 22:45). A time given relative to another time the source states (\"about five minutes later\", \"ten minutes after the call\") gets the computed clock time, with the wording kept in time_text. For a range (\"between 8:30 p.m. and 11:00 p.m.\"), use the end for something that stopped then and the start for something that began then. Give times as the source states them, even when it says its clock is off; do not correct them.\nCite only passage IDs from this source. Do not merge or resolve claims from other sources.`,
-      schema: EXTRACT_SCHEMA, what: `${own.length} passages of ${source.name}`,
-      effort: "high",
-    });
-    return {
-      mode: "claude",
-      model,
-      assertions: data.assertions
-        .map((a) => ({ ...a, passage_ids: validIds(a.passage_ids, allowed) }))
-        .filter((a) => a.passage_ids.length),
-      events: data.events
-        .map((e) => ({ ...e, passage_ids: validIds(e.passage_ids, allowed) }))
-        .filter((e) => e.passage_ids.length),
-    };
+    const parts = extractParts(own);
+    const out = { mode: "claude", model: null, assertions: [], events: [], parts: parts.length, reusedParts: 0 };
+    for (const [i, part] of parts.entries()) {
+      const key = partKey(status.model, part);
+      if (done[key]) {
+        out.model = done[key].model;
+        out.assertions.push(...done[key].assertions);
+        out.events.push(...done[key].events);
+        out.reusedParts++;
+        continue;
+      }
+      const allowed = new Set(part.map((p) => p.id));
+      const where = parts.length > 1 ? ` (part ${i + 1} of ${parts.length}, pages ${part[0].page}–${part.at(-1).page})` : "";
+      const { data, model } = await callClaude({
+        system: GUARDRAILS,
+        record: renderRecord(caseRec, sources, part),
+        task: `Extract from the source "${escAttr(source.name)}"${where}:\n- assertions: the material factual propositions it contains, each attributed to who asserts it, as separate atomic claims.\n- events: things that happened at a stated or inferable time, with the time exactly as worded in time_text and the 24h clock time in time. Spoken times count (\"quarter to eleven\" late at night is 22:45). A time given relative to another time the source states (\"about five minutes later\", \"ten minutes after the call\") gets the computed clock time, with the wording kept in time_text. For a range (\"between 8:30 p.m. and 11:00 p.m.\"), use the end for something that stopped then and the start for something that began then. Give times as the source states them, even when it says its clock is off; do not correct them.\nCite only passage IDs from this source. Do not merge or resolve claims from other sources.`,
+        schema: EXTRACT_SCHEMA, what: `${part.length} passages of ${source.name}${where}`,
+        effort: "high", maxTokens: EXTRACT_MAX_TOKENS, cache: false,
+      });
+      const got = {
+        model,
+        assertions: data.assertions.map((a) => ({ ...a, passage_ids: validIds(a.passage_ids, allowed) })).filter((a) => a.passage_ids.length),
+        events: data.events.map((e) => ({ ...e, passage_ids: validIds(e.passage_ids, allowed) })).filter((e) => e.passage_ids.length),
+      };
+      out.model = model;
+      out.assertions.push(...got.assertions);
+      out.events.push(...got.events);
+      await onPart(key, got);
+    }
+    return out;
   }
 
   // Offline heuristic: sentences that carry a time or date become candidates.
@@ -849,7 +900,7 @@ This is an incremental check. New or changed sources: ${names}. Only report pair
       record: renderRecord(caseRec, sources, ctx),
       task: `${CX_TASK}${scope}`,
       schema: CX_SCHEMA, what: `${ctx.length} passages across the case`,
-      effort: "high",
+      effort: "high", maxTokens: 32_000, cache: false,
     });
     return { mode: "claude", model, ...splitByMateriality(data.contradictions.filter((c) => allowed.has(c.passage_a) && allowed.has(c.passage_b) && c.passage_a !== c.passage_b && touchesFocus(c.passage_a, c.passage_b))), compared: ctx.length };
   }

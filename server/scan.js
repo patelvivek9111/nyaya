@@ -3,7 +3,7 @@
 //
 //   NYAYA_CLAMAV=tcp://host:3310      a ClamAV daemon (clamd), INSTREAM protocol.
 //   NYAYA_CLAMAV=unix:///run/clamd.sock   (or a socket path)
-//     clamd's StreamMaxLength must be at least the upload limit (50 MB):
+//     clamd's StreamMaxLength must be at least the upload limit (NYAYA_MAX_FILE_MB, 50 MB by default):
 //     set "StreamMaxLength 60M" in clamd.conf.
 //
 //   NYAYA_SCAN_COMMAND="<command> ... {file} ..."   any command-line scanner,

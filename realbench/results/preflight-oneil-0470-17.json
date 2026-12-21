@@ -1,0 +1,20 @@
+{
+  "at": "2026-12-21T17:13:06.388Z",
+  "passages": 4689,
+  "problems": [],
+  "leaks": 9,
+  "shown": 16,
+  "est": {
+    "extraction": {
+      "calls": 80,
+      "inputChars": 2062791
+    },
+    "contradictions": {
+      "calls": 17
+    },
+    "questions": {
+      "calls": 18,
+      "inputChars": 3379091
+    }
+  }
+}

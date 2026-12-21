@@ -129,8 +129,11 @@ app.use("/api", (req, res, next) => {
   if (!gate || GATE_OPEN.has(req.path)) return next();
   res.status(403).json({ error: gate === "password" ? "Choose your own password first." : "Set up two-step sign-in first.", gate });
 });
-const MAX_FILE = 50 * 1024 * 1024;
-const MAX_REQUEST = 200 * 1024 * 1024;
+// Per-file upload limit. Body-camera and surveillance video often runs past
+// 50 MB; NYAYA_MAX_FILE_MB raises it (files are held in memory while scanned).
+const MAX_FILE_MB = Math.max(1, Number(process.env.NYAYA_MAX_FILE_MB) || 50);
+const MAX_FILE = MAX_FILE_MB * 1024 * 1024;
+const MAX_REQUEST = Math.max(200, MAX_FILE_MB * 2) * 1024 * 1024;
 const parseUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE, files: 50 } });
 // Every uploaded file is scanned for viruses before any handler sees it
 // (server/scan.js). A threat refuses the whole upload; so does a scanner that
@@ -161,7 +164,7 @@ const upload = {
   single: (...a) => [parseUpload.single(...a), scanUploads],
 };
 // A request over MAX_REQUEST is refused before any of it is read.
-const sizeGuard = (req, res, next) => (Number(req.get("content-length")) > MAX_REQUEST ? res.status(413).json({ error: "Upload too large (200 MB per request)." }) : next());
+const sizeGuard = (req, res, next) => (Number(req.get("content-length")) > MAX_REQUEST ? res.status(413).json({ error: `Upload too large (${MAX_REQUEST / 1048576} MB per request).` }) : next());
 const readUpload = (f) => f.buffer ?? fs.readFileSync(f.path);
 const discardUploads = () => {};
 
@@ -1459,7 +1462,13 @@ app.post("/api/sources/:id/transcript", upload.single("file"), wrap(async (req, 
 // out. Marks the source with when it was last analysed.
 async function analyzeSource(req, c, s, spend) {
   const { sources, passages } = liveData(c.id);
-  const result = await metered(c.id, "extraction", actor(req), () => ai.extractFromSource({ caseRec: c, sources, source: s, passages }), spend);
+  // Parts already read in an interrupted run are kept on the source until
+  // the whole source succeeds, so a retry pays only for what is left.
+  const saved = Object.fromEntries(store.all("extractParts", { sourceId: s.id }).map((r) => [r.key, r.result]));
+  const keep = (key, got) => {
+    store.insert("extractParts", { caseId: c.id, sourceId: s.id, key, result: got, at: new Date().toISOString() });
+  };
+  const result = await metered(c.id, "extraction", actor(req), () => ai.extractFromSource({ caseRec: c, sources, source: s, passages, done: saved, onPart: keep }), spend);
   const priorA = store.all("assertions", { caseId: c.id });
   const existingText = new Set(priorA.map((a) => a.text.toLowerCase()));
   const rejectedText = new Set(priorA.filter((a) => a.status === "rejected" || !actions.isLive(a)).map((a) => a.text.toLowerCase()));
@@ -1486,14 +1495,21 @@ async function analyzeSource(req, c, s, spend) {
     nE++;
   }
   store.update("sources", s.id, { analyzedAt: new Date().toISOString() });
-  store.audit(c.id, actor(req), "source.analyzed", s.id, { mode: result.mode, model: result.model, assertions: nA, events: nE, skippedRejected }, { persist: false });
-  return { mode: result.mode, model: result.model, assertions: nA, events: nE, skippedRejected };
+  store.remove("extractParts", (r) => r.sourceId === s.id);
+  store.audit(c.id, actor(req), "source.analyzed", s.id, { mode: result.mode, model: result.model, assertions: nA, events: nE, skippedRejected, ...(result.reusedParts ? { reusedParts: result.reusedParts } : {}) }, { persist: false });
+  return { mode: result.mode, model: result.model, assertions: nA, events: nE, skippedRejected, ...(result.reusedParts ? { reusedParts: result.reusedParts } : {}) };
 }
 
 app.post("/api/sources/:id/analyze", wrap(async (req, res) => {
   const s = need("sources", req.params.id);
   if (s.status !== "processed") throw bad(`Source is "${s.status}" and has no indexed text to analyse.`);
   const c = need("cases", s.caseId);
+  // With Claude, reading a document again costs as much as the first time and
+  // adds almost nothing (claims already in the case are not added twice), so
+  // it takes an explicit "again". Offline extraction is free and always runs.
+  if (s.analyzedAt && !req.body?.again && ai.aiStatus("extraction").mode === "claude") {
+    return res.json({ mode: "claude", model: null, assertions: 0, events: 0, skippedRejected: 0, upToDate: true, note: "This document was already analysed, so nothing was sent to the model. Extract again to read it once more (this is charged again)." });
+  }
   const spend = newSpend();
   const r = await analyzeSource(req, c, s, spend);
   store.save();
@@ -1621,8 +1637,21 @@ app.post("/api/cases/:id/ask", wrap(async (req, res) => {
   const question = String(req.body.question || "").trim();
   if (!question) throw bad("question is required");
   const { sources, passages } = liveData(c.id);
+  // The same question about the same record, to the same model, gets the
+  // answer already paid for. Any added, changed or withdrawn source changes
+  // recordFp, and fresh: true asks again anyway.
+  const status = ai.aiStatus("questions");
+  const recordFp = crypto.createHash("sha256").update(`${status.model}\n${sources.filter((s) => s.status === "processed").map((s) => `${s.id}:${s.sha256}`).sort().join("\n")}`).digest("hex");
+  const asked = question.toLowerCase().replace(/\s+/g, " ");
+  if (status.mode === "claude" && !req.body?.fresh) {
+    const prior = store.all("qa", { caseId: c.id }).filter((q) => q.mode === "claude" && q.recordFp === recordFp && q.question.toLowerCase().replace(/\s+/g, " ") === asked).at(-1);
+    if (prior) {
+      store.audit(c.id, actor(req), "nyaya.asked", prior.id, { question, mode: prior.mode, model: prior.model, abstained: prior.abstained, reused: true });
+      return res.json({ ...prior, reused: true, note: "The same question was answered for this exact record, so the saved answer is shown and nothing was sent to the model. Ask with fresh: true to ask again (this is charged)." });
+    }
+  }
   const answer = await metered(c.id, "ask", actor(req), () => ai.answerQuestion({ caseRec: c, sources, passages, question }));
-  const rec = store.insert("qa", { caseId: c.id, question, ...answer, askedBy: actor(req).name, at: new Date().toISOString() });
+  const rec = store.insert("qa", { caseId: c.id, question, ...answer, recordFp, askedBy: actor(req).name, at: new Date().toISOString() });
   store.audit(c.id, actor(req), "nyaya.asked", rec.id, { question, mode: answer.mode, model: answer.model, abstained: answer.abstained });
   res.json(rec);
 }));
@@ -2902,7 +2931,7 @@ app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   else if (err.type === "entity.too.large") message = "Request body too large.";
   else if (err instanceof multer.MulterError) {
     status = err.code === "LIMIT_FILE_SIZE" ? 413 : 400;
-    message = err.code === "LIMIT_FILE_SIZE" ? "File too large (50 MB per file)." : err.code === "LIMIT_FILE_COUNT" ? "Too many files (50 per upload)." : `Upload rejected: ${err.message}`;
+    message = err.code === "LIMIT_FILE_SIZE" ? `File too large (${MAX_FILE_MB} MB per file).` : err.code === "LIMIT_FILE_COUNT" ? "Too many files (50 per upload)." : `Upload rejected: ${err.message}`;
   } else if (status < 500) message = err.expose ? err.message : "Bad request.";
   if (status >= 500) console.error(err);
   res.status(status).json({ error: message });

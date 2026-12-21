@@ -163,10 +163,13 @@ export default function Evidence() {
   const shown = ctx.sources.filter((s) => filter === "all" || (filter === "problems" ? s.status !== "processed" : s.status === filter));
 
   const analyze = (s) => run(async () => {
+    // Reading a document again with Claude is charged again and adds little:
+    // claims already in the case are not added twice.
+    if (s.analyzedAt && ctx.status?.aiFor?.extraction && !window.confirm(`${s.name} was already analysed. Read it again with Claude? This is charged again, and claims already in the case are not added twice.`)) return;
     setAnalyzing(s.id);
     setMsg(null);
     try {
-      const r = await tracked.post(`/api/sources/${s.id}/analyze`);
+      const r = await tracked.post(`/api/sources/${s.id}/analyze`, s.analyzedAt ? { again: true } : {});
       setMsg(`${s.name}: ${r.assertions} assertion and ${r.events} event candidates added for review (${r.mode === "claude" ? `Claude · ${r.model}` : "offline heuristic"}).${r.skippedRejected ? ` ${r.skippedRejected} item(s) rejected or removed earlier were not added again.` : ""}${costNote(r.cost)}`);
       await ctx.reload();
     } finally {
@@ -267,8 +270,8 @@ export default function Evidence() {
                           </div>
                         )}
                         {s.status === "processed" && (
-                          <button className="btn sm" disabled={busy} onClick={() => analyze(s)} title="Extract assertion and event candidates for human review">
-                            <Sparkles />{analyzing === s.id ? "Extracting…" : "Extract"}
+                          <button className="btn sm" disabled={busy} onClick={() => analyze(s)} title={s.analyzedAt ? "Already analysed. Read it again (charged again with Claude)" : "Extract assertion and event candidates for human review"}>
+                            <Sparkles />{analyzing === s.id ? "Extracting…" : s.analyzedAt ? "Extract again" : "Extract"}
                           </button>
                         )}
                       </td>
