@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { groupNotes } from "./note-groups.js";
+import { groupByPerson, groupNotes } from "./note-groups.js";
 import { priceFor } from "./pricing.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as progress from "./progress.js";
@@ -929,6 +929,12 @@ const PAIRS_TASK = `Compare all the notes with each other and list every pair th
 
 These notes are one group from a larger case, chosen because they touch the same subjects. Work through them by subject, across all documents, not only between neighbouring notes. Different wording can describe the same point. "I don't remember", "I didn't hear it" or "I couldn't see" against a definite claim is worth a pair. The pairs are checked against the full passages afterwards, so include a pair when you are unsure. But list each difference once, using the clearest note on each side, and do not pair notes that agree, that are about different moments, or that differ only in wording, colour shade, rounding or clerical detail. At most 40 pairs, the most important first.`;
 
+const SELF_TASK = `Each <person> block holds what one person is recorded as saying, across their interviews, statements and reports. Compare each person's claims only with that same person's other claims, and list every pair where their account changes or does not fit together.
+
+Look for: a definite answer in one place and "I don't remember" or "I'm not sure" in another; a detail that differs between interviews (order, distance, time, position, who spoke, what was said or heard, what they were holding or could see); something denied and later accepted, or changed after seeing a video or being prompted; a claim to have done something and a later account in which they did not. Two people with the same surname can share a block: do not pair one with the other.
+
+The pairs are checked against the full passages afterwards, so include a pair when you are unsure. But list each change once, using the clearest note on each side, and do not pair claims that agree, that are about different moments, or that differ only in wording or detail. At most 60 pairs across all blocks, the most important first.`;
+
 const SORT_SCHEMA = {
   type: "object", additionalProperties: false, required: ["findings"],
   properties: { findings: { type: "array", items: {
@@ -1016,28 +1022,38 @@ async function compareLargeCase({ caseRec, sources, passages, focus, touchesFocu
   // 2. Match, in overlapping groups of related notes.
   const isNew = (n) => Boolean(focus?.has(n.sourceId));
   const groups = groupNotes(notes, { isNew: focus ? isNew : null });
-  const requests = groups.map((g) => {
-    const lines = [];
+  // One request's notes, numbered from 1 in the order of g, under their sources.
+  const lines = (g, from = 0) => {
+    const out = [];
     let source = null;
     g.forEach((i, k) => {
       const n = notes[i];
-      if (n.sourceId !== source) lines.push(`${source ? "</source>\n" : ""}<source name="${escAttr(nameOf.get(n.sourceId))}"${isNew(n) ? ' new="yes"' : ""}>`);
+      if (n.sourceId !== source) out.push(`${source ? "</source>\n" : ""}<source name="${escAttr(nameOf.get(n.sourceId))}"${isNew(n) ? ' new="yes"' : ""}>`);
       source = n.sourceId;
-      lines.push(`<note n="${k + 1}" who="${escAttr(n.who)}">${escText(n.topic)}: ${escText(n.claim)}</note>`);
+      out.push(`<note n="${from + k + 1}" who="${escAttr(n.who)}">${escText(n.topic)}: ${escText(n.claim)}</note>`);
     });
-    return { g, record: `<case_record>\n${lines.join("\n")}\n</source>\n</case_record>` };
-  });
+    return `${out.join("\n")}\n</source>`;
+  };
+  const requests = [
+    ...groups.map((g) => ({ stage: "match2", task: PAIRS_TASK, g, record: `<case_record>\n${lines(g)}\n</case_record>` })),
+    // and each person's account against itself.
+    ...groupByPerson(notes, { isNew: focus ? isNew : null }).map((sets) => {
+      const g = [];
+      const blocks = sets.map((s) => { const from = g.length; g.push(...s.notes); return `<person name="${escAttr(s.name)}">\n${lines(s.notes, from)}\n</person>`; });
+      return { stage: "self", task: SELF_TASK, g, record: `<case_record>\n${blocks.join("\n")}\n</case_record>` };
+    }),
+  ];
   const matchOut = (g) => 1500 + g.length * 32;
-  const matchUsd = requests.filter(({ record }) => !saved[stepKey("match2", want, record)]).reduce((n, { g, record }) => n + cost(record.length + 6000, matchOut(g)), 0);
+  const matchUsd = requests.filter(({ stage, record }) => !saved[stepKey(stage, want, record)]).reduce((n, { g, record }) => n + cost(record.length + 6000, matchOut(g)), 0);
   if (!afford(matchUsd)) throw tooDear(matchUsd); // all groups or none: half a comparison is no comparison
   let failedGroups = 0;
   const candidates = [];
-  const matched = await inParallel(requests, CX_PARALLEL, async ({ g, record }, i) => {
+  const matched = await inParallel(requests, CX_PARALLEL, async ({ stage, task, g, record }, i) => {
     try {
-      const data = await step({ stage: "match2", input: record, out: 0, call: () => callClaude({
+      const data = await step({ stage, input: record, out: 0, call: () => callClaude({
         system: GUARDRAILS, record,
-        task: `${PAIRS_TASK}${focus ? '\n\nThis is an incremental check: only list pairs where at least one note is from a source marked new="yes". The others were already compared with each other.' : ""}`,
-        schema: PAIRS_SCHEMA, effort: "high", maxTokens: 32_000, cache: false, what: `Comparing claims, group ${i + 1} of ${groups.length}`,
+        task: `${task}${focus ? '\n\nThis is an incremental check: only list pairs where at least one note is from a source marked new="yes". The others were already compared with each other.' : ""}`,
+        schema: PAIRS_SCHEMA, effort: "high", maxTokens: 32_000, cache: false, what: `Comparing claims, group ${i + 1} of ${requests.length}`,
       }) });
       return (data.pairs ?? []).map((p) => ({ x: notes[g[p.a - 1]], y: notes[g[p.b - 1]], importance: p.importance, why: p.why }));
     } catch (err) {
@@ -1148,10 +1164,10 @@ async function compareLargeCase({ caseRec, sources, passages, focus, touchesFocu
   const later = focus ? "a full rescan compares every source again." : "a full rescan continues with those only.";
   const notesOut = [
     unread.size && `${unread.size} document${unread.size === 1 ? "" : "s"} could not be read by Claude and will be tried again on the next scan.`,
-    failedGroups && `${failedGroups} of ${groups.length} groups of claims could not be compared; ${later}`,
+    failedGroups && `${failedGroups} of ${requests.length} groups of claims could not be compared; ${later}`,
     unchecked > 0 && `${unchecked} less important possible conflict${unchecked === 1 ? " was" : "s were"} not checked${stopped ? ` (${stopped})` : ""}; ${later}`,
   ].filter(Boolean).join(" ");
-  return { mode: "claude", model, contradictions, minor: contradictions.filter((c) => c.minor).length, compared: passages.length, notes: notes.length, groups: groups.length, candidates: candidates.length, slight, again: [...again], unchecked, merged, ranks, unread: [...unread], note: notesOut || null };
+  return { mode: "claude", model, contradictions, minor: contradictions.filter((c) => c.minor).length, compared: passages.length, notes: notes.length, groups: requests.length, candidates: candidates.length, slight, again: [...again], unchecked, merged, ranks, unread: [...unread], note: notesOut || null };
 }
 
 export async function findContradictions({ caseRec, sources, passages, events = [], focusSourceIds = null, saved = {}, keep = () => {}, known = [], listed = [], budget = null }) {

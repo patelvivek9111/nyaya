@@ -153,3 +153,15 @@ test("a finding already listed moves to the minor list when a later scan ranks i
   await scan({ full: true });
   assert.equal((await list()).filter((x) => x.minor && x.rank === "low").length, 1);
 }));
+
+test("a named person's changed account is compared with itself, across interviews", () => manyConflicts(async ({ fake, api, id, scan, list }) => {
+  const notes = fake.answers.notes;
+  fake.answers.notes = (text) => { const r = notes(text); return { notes: r.notes.map((n) => ({ ...n, who: "Officer Dana Cole" })) }; };
+  const both = fake.answers.match;
+  const seen = [];
+  fake.answers.match = (text) => { seen.push(/<person name="cole">/.test(text)); return seen.at(-1) ? both(text) : { pairs: [] }; };
+  const r = await scan();
+  assert.equal(r.status, 200);
+  assert.deepEqual([...seen].sort(), [false, true], "one mixed comparison and one of the person alone");
+  assert.equal((await list()).length, 120, "found only by the comparison of the person with themselves");
+}));

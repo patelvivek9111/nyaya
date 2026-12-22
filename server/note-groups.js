@@ -61,3 +61,35 @@ export function groupNotes(notes, { size = GROUP_SIZE, isNew = null } = {}) {
   }
   return groups;
 }
+
+// "Sgt. Maris Goldsborough (IA interview)" and "Officer Goldsborough" are the
+// same speaker; "Female witness" and "SFPD CAD" name nobody in particular.
+const NOBODY = new Set("witness victim suspect driver occupant clerk caller officer officers sergeant sgt ofc investigator inv questioner attorney atty interviewer author writer unknown unnamed redacted resident foreman neighbor neighbour subject party person employee report reports log form notes memo file record records history chronology letter complaint summary statement narrative transcript video footage cad dpa sfpd iad csi dispatch dispatcher president chief commander jr sr ii iii md worker man woman male female camera register examiner order orders timeline outline dgo local check contact inventory".split(" "));
+export function speaker(who) {
+  const name = String(who ?? "").replace(/\bO['’]\s?(?=[A-Z])/g, "O").split(/[(,;:/&]|\s(?:via|per|to|for|by|and|in|at|of|from|as)\s/i)[0];
+  const last = (name.toLowerCase().match(/[\p{L}-]+/gu) || []).filter((w) => !["jr", "sr", "ii", "iii"].includes(w)).at(-1);
+  return last && last.length > 1 && !NOBODY.has(last) ? last : null;
+}
+
+// The same person's claims together, across every interview and report, so a
+// changed account is compared with itself. Small sets share a request.
+// Returns [[{ name, notes: [indexes] }]].
+export function groupByPerson(notes, { size = GROUP_SIZE, isNew = null } = {}) {
+  const people = new Map();
+  notes.forEach((n, i) => {
+    const k = speaker(n.who);
+    if (k) (people.get(k) ?? people.set(k, []).get(k)).push(i);
+  });
+  const sets = [];
+  for (const [name, idx] of people) {
+    if (idx.length < 2 || (isNew && !idx.some((i) => isNew(notes[i])))) continue;
+    if (idx.length <= size) sets.push({ name, notes: idx });
+    else for (const g of groupNotes(idx.map((i) => notes[i]), { size, isNew })) sets.push({ name, notes: g.map((k) => idx[k]) });
+  }
+  const requests = [];
+  for (const s of sets.sort((a, b) => b.notes.length - a.notes.length || (a.name < b.name ? -1 : 1))) {
+    const room = requests.find((r) => r.n + s.notes.length <= size);
+    if (room) { room.sets.push(s); room.n += s.notes.length; } else requests.push({ n: s.notes.length, sets: [s] });
+  }
+  return requests.map((r) => r.sets);
+}

@@ -182,11 +182,22 @@ checked a second time. The runner's own "2/4" is keyword scoring of the whole
 list, including earlier runs, and is not the figure to quote.
 
 So the target set beforehand (the known conflicts and most of the pilot's
-findings) was **not met**. Two limits remain. Almost every group filled its 40
-pairs, so good ones may have been left out. And many of the pilot's
-missed findings are one person contradicting themselves within one interview,
-which these mixed groups rarely bring up; comparing each interview with itself
-is the likely fix, untested.
+findings) was **not met**. A free check of the saved groups shows why: of 36
+missed pilot findings with a note on each side, 30 already had both notes in
+one group. Claude saw them together and did not list them; almost every group
+filled its limit of 40 pairs.
+
+**Added since, not yet run on Claude:** each named person's claims are also
+compared with only that person's other claims, across all their interviews
+(`groupByPerson`). It covers 10 of those 36, so it should help and will not fix
+everything. The 16 mixed comparisons already paid for are reused. Rehearsed on
+a copy with the local stand-in: 5 new comparisons, then checks, stopping at
+$2.34 under a $3 limit.
+
+**Next evidence needed:** a lawyer's opinion. A review sheet of 20 findings (10
+ranked high and 10 medium, drawn at random and in mixed order, ranks not shown)
+is made locally in `realbench/review/`, which stays out of git because it quotes
+the case file.
 
 ### What the real file showed
 

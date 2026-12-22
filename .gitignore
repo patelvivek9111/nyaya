@@ -8,3 +8,6 @@ web/dist/
 # Real-case runs quote the case file: only the free pre-flight summary is kept.
 realbench/results/*.json
 !realbench/results/preflight-*.json
+
+# Review sheets quote the case file.
+realbench/review/
