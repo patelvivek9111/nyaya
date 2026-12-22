@@ -1,27 +1,29 @@
 # Nyaya roadmap
 
-Last updated 19 December 2026.
+Last updated 22 December 2026.
 
-## Priority: prove the core product on real-world material
+## Now: a pilot with one or two private firms
 
-Features and security work matter only if Nyaya's core work holds up on real cases: building a timeline from the sources, finding where accounts conflict, filling review tables and answering questions with citations. That comes first.
+Government waits: it needs a CJIS assessment and an outside penetration test.
 
-1. **Real-world benchmark pilot** (in progress)
-   - 3–5 public cases where a lawyer, prosecutor or judge has already written what the record shows, so the answer key is not written by the Nyaya team.
-   - Kept in its own folder, separate from Arjun's fictional cases. Agree the format and folder with Arjun.
-   - Real documents stay out of git: the repo keeps a list of where each one is published, its sha256 fingerprint and a download script.
-   - Keys checked by two people where possible (law students or clinics), and locked (fingerprinted) before any Claude run.
-   - Offline dry runs until every quote resolves and scoring works.
-   - Claude runs only at the end: one case first, after the cost estimate is shown and approved. Repeat runs (for spread) only if the budget allows.
-   - Leave out cases involving minors, sexual offences or protected witnesses.
-2. **Plain-Claude baseline:** the same documents and questions given straight to Claude, to show what Nyaya's pipeline adds.
-3. **Benchmark in CI:** offline benchmark on every push (waiting on Arjun).
+- **Hosting:** choose a server and run the restore drill in [deployment.md](deployment.md) on it.
+- **Pilot terms:** a lawyer reviews [pilot-terms.md](pilot-terms.md) and writes section 10.
+- **Independent score:** a lawyer fills in the review sheet of 20 contradiction findings (kept out of git).
+- **Per-person comparison:** built and rehearsed; one Claude run of about $3 shows whether it finds more. Only with an agreed limit.
 
 ## Done
 
+- Real-case benchmark, one public case (`realbench/README.md`): questions 15 of 16 at first, search fixed since; contradiction scan rebuilt, reached 3 of 4 known conflicts, still misses many. Timeline step not run (about $30).
+- Deployment with HTTPS, checked backups and a tested restore; user guide; likely cost and spending limits in the app; new-user walkthrough fixes.
 - Large-case test (`npm run perf:large`, results in `perf/README.md`), with fixes: per-person request limit, "Extract from all new", sources hidden on big boards.
 - SAML sign-in and SCIM accounts (tested in-house only).
 - People records, accessibility pass (WCAG 2.2 AA), person photos.
+
+## Later for the benchmark
+
+- Two to four more public cases, and keys checked by two people. Leave out cases involving minors, sexual offences or protected witnesses.
+- **Plain-Claude baseline:** the same documents and questions given straight to Claude, to show what Nyaya's pipeline adds.
+- Offline benchmark on every push (waiting on Arjun).
 
 ## Paused
 

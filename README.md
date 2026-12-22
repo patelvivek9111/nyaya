@@ -30,15 +30,17 @@ Local test accounts for the fictional demo cases only. Password for all: `nyaya-
 | | `mchen` | M. Chen, Associate | Can edit *Ramirez* |
 | | `dpatel` | D. Patel, Paralegal | View only on *Ramirez* |
 
-### Setting up a real office
+### Running it for a real office
 
-With the server stopped:
+[docs/deployment.md](docs/deployment.md) runs Nyaya on a server with Docker, HTTPS, daily checked backups and a tested restore. For the people using it: [docs/user-guide.md](docs/user-guide.md). Before a firm adds real cases: [docs/pilot-terms.md](docs/pilot-terms.md) (a draft; a lawyer must review it).
+
+Without Docker, with the server stopped:
 
 ```
 npm run setup -- --office "Riverbend County District Attorney" --admin jsmith --name "J. Smith" --role "Chief Deputy DA" --remove-demo
 ```
 
-This creates the office and its first administrator, prints a temporary password once (it must be changed at first sign-in), and with `--remove-demo` deletes the demo offices, their accounts and cases. An administrator of a real office can also remove the demo offices later under **Office administration → Office rules**. On an empty data folder, running setup first means no demo data is ever created.
+This creates the office and its first administrator, prints a temporary password once (it must be changed at first sign-in), and with `--remove-demo` deletes the demo offices, their accounts and cases. An administrator of a real office can also remove the demo offices later under **Office administration → Office rules**. On an empty data folder, running setup first means no demo data is ever created; `NYAYA_NO_DEMO=1` makes the server refuse to start rather than create it.
 
 ### Security settings
 
@@ -109,7 +111,7 @@ Click any **¶ citation chip** anywhere to open the source viewer at that passag
 ## Security and records
 
 - **Sessions.** Administrators see who is signed in, on which device, and can sign anyone out on one device or everywhere.
-- **Sign-in.** Accounts are created by an office administrator with a temporary password the person must change (at least 12 characters). Passwords are stored as scrypt hashes. Sessions are HttpOnly, SameSite=Strict cookies that end after 12 hours or 2 hours idle. Five wrong passwords lock an account for 15 minutes. Changes need an `X-Requested-With` header, which blocks cross-site request forgery. Every sign-in, failure, lockout and account change is audited.
+- **Sign-in.** Accounts are created by an office administrator with a temporary password the person must change (at least 12 characters). Passwords are stored as scrypt hashes. Sessions are HttpOnly, SameSite=Strict cookies that end after 12 hours, or after 30 minutes without activity. Five wrong passwords lock an account for 15 minutes. Changes need an `X-Requested-With` header, which blocks cross-site request forgery. Every sign-in, failure, lockout and account change is audited.
 - **Offices and cases.** Each office is a separate tenant: its cases, templates, precedents, people and office audit log are invisible to other offices. Within an office, only a case's members (with *edit* or *view only* access) and the office's administrators can open it. Records outside a person's reach are reported as not found.
 - **Roles.** An administrator sets each person's role. Attorney roles record disclosure decisions, mark drafts final and approve templates; nobody can change their own role.
 - **Encryption at rest.** Records live in SQLite (`data/nyaya.db`); each record and each evidence file is encrypted with AES-256-GCM.
@@ -119,11 +121,13 @@ Click any **¶ citation chip** anywhere to open the source viewer at that passag
 
 ## Still not production-ready
 
+- **Backups stay on the server** unless you copy them elsewhere (see docs/deployment.md).
 - **Single server.** SQLite with an in-memory working set suits one server and a modest number of cases. Many offices on several servers need a database server (PostgreSQL) and key management service (KMS) for the encryption key.
 - **Single sign-on and two-step sign-in are built but untested with a real provider.** Authenticator-app codes (with recovery codes) and OpenID Connect sign-in (`NYAYA_OIDC_ISSUER`, `NYAYA_OIDC_CLIENT_ID`) work against the test suite only. Connecting the office's identity provider (Azure AD / Entra ID, Okta) and checking it end to end is still to do.
 - **Retention periods are a setting, not legal advice.** Agree them with the office's records officer and the rules that apply (for example CJIS and state records schedules).
 - **Not yet assessed** for CJIS Security Policy compliance or by an independent security review.
 - **Scans, photos and recordings** get text only when a person asks: **Read with Claude** (scans and photos; needs Claude), **Transcribe** (needs `NYAYA_TRANSCRIBE_URL`), or **Add transcript** (typed or from a transcription firm; timecodes and speakers recognised). The text is labelled as machine-read or added by a person, existing text is never replaced, and every addition is audited. Machine transcripts do not identify speakers; TIFF and HEIC photos must be converted before Claude can read them.
+- **AI results are not independently scored.** On a real public case file the contradiction scan misses conflicts; see `realbench/README.md`. A lawyer must check everything.
 - Demo offices and accounts must be removed before real use (`npm run setup -- --remove-demo`, or Office administration).
 
 ## Layout
@@ -159,7 +163,7 @@ server/tables.js      review table templates, row selection and staleness rules
 ## Guardrails built in
 
 - Facts come only from the case record. Law comes only from the law library (or a live lookup of an official site that is checked word for word); Nyaya does not cite legal authority from memory.
-- **No made-up citations.** Every citation in an answer is checked before anyone sees it: a statute must exist in the stored library, a jury instruction must be in the checklists, and anything else (case names, reporter citations, another state's code) must appear in a passage the sentence cites. Anything else is removed and marked "[citation removed: not verified]". The benchmark counts made-up citations shown; it should be 0.
+- **No made-up citations.** Every citation in an answer is checked before anyone sees it: a statute must exist in the stored library, a jury instruction must be in the checklists, and anything else (case names, reporter citations, another state's code) must appear in a passage the sentence cites. Anything else is removed, and the gap is marked "citation taken out". The benchmark counts made-up citations shown; it should be 0.
 - General legal knowledge is allowed but labelled **Unverified** and carries no citations.
 - It never assesses guilt or liability, recommends pleas, sentences or settlement, or makes disclosure determinations. Possible charges appear only when an attorney asks; the server refuses everyone else, logs every request, and adds nothing to the case until the attorney adopts a charge. The disclosure endpoint enforces attorney-only decisions on the server.
 - The California checklists were written by the Nyaya team and have **not yet been reviewed by a California prosecutor**; the app says so wherever they are used.

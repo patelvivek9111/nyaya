@@ -313,6 +313,56 @@ export function fmtUsd(n) {
 // " Est. cost $0.04." for an action's result message, or "" when no AI call ran.
 export const costNote = (cost) => (cost?.usd != null ? ` Est. cost ${fmtUsd(cost.usd)}.` : "");
 
+// "about $2 to $5", for an estimate { low, high } from the server.
+export function costRange(est) {
+  if (!est) return "a cost Nyaya cannot estimate for this model";
+  if (est.high < 0.1) return "less than $0.10";
+  const f = (n) => (n < 10 ? `$${n.toFixed(2)}` : `$${Math.round(n)}`);
+  return est.low < 0.05 ? `up to about ${f(est.high)}` : `about ${f(est.low)} to ${f(est.high)}`;
+}
+// Anything that could cost more than this asks first, with a limit.
+export const ASK_ABOVE = 0.5;
+
+// Shown before work that costs real money: what it covers, what it will
+// probably cost, and the most it may spend. The server keeps to the limit.
+export function SpendDialog({ title, what, estimate, action, onStart, onClose }) {
+  const [max, setMax] = useState(estimate ? String(Math.max(1, Math.ceil(estimate.high))) : "");
+  const n = Number(max);
+  const ok = max.trim() !== "" && Number.isFinite(n) && n > 0;
+  return (
+    <Modal title={title} onClose={onClose}>
+      <p>{what}</p>
+      {estimate ? (
+        <>
+          <p style={{ margin: "8px 0 12px" }}>Likely cost: <strong>{costRange(estimate)}</strong>, charged to your office's Anthropic account.</p>
+          <label className="field">Stop at (US dollars)<input autoFocus inputMode="decimal" value={max} onChange={(e) => setMax(e.target.value.replace(/[^0-9.]/g, ""))} /></label>
+          {ok && n < estimate.high && <p className="small t-warn">This may stop before it finishes. Finished work is kept, and you can continue later.</p>}
+          <p className="small muted">An estimate from list prices and earlier runs; the invoice can differ. Finished work is saved, so stopping and continuing does not pay for it twice.</p>
+        </>
+      ) : <p className="t-warn">Nyaya has no price for this model, so it cannot estimate the cost or keep to a limit. Your administrator can set the prices.</p>}
+      <div className="modal-actions">
+        <button className="btn" onClick={onClose}>Cancel</button>
+        <button className="btn primary" disabled={!!estimate && !ok} onClick={() => onStart(estimate ? n : null)}>{action}</button>
+      </div>
+    </Modal>
+  );
+}
+
+// Text from Claude in which the server took out a legal citation it could not
+// find. The gap is marked, never filled or hidden.
+export function CheckedText({ text, removed }) {
+  // A case name and its reporter are taken out separately; show one gap, not
+  // two with a stray year between them.
+  const parts = String(text ?? "").split(/\[citation removed: not verified\](?:[\s,;]*(?:\(\d{4}\))?[\s,;]*\[citation removed: not verified\])*/);
+  if (parts.length === 1) return text ?? null;
+  return parts.map((p, i) => (
+    <React.Fragment key={i}>
+      {i > 0 && <span className="cite-removed" title={`Nyaya could not find this citation in its law library or the case record, so it was taken out${removed?.length ? `: ${removed.join("; ")}` : ""}. Look it up before relying on this sentence.`}>citation taken out</span>}
+      {p}
+    </React.Fragment>
+  ));
+}
+
 // --- Waiting on Claude -----------------------------------------------------------
 // What a slow request is doing right now, as the server reports it, plus the
 // elapsed time and how long the same kind of request took recently here.

@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { api } from "../api.js";
 import { HistoryButton } from "../History.jsx";
 import { ChevronRight, ScanSearch } from "lucide-react";
-import { Byline, Cite, ErrorNote, PageHead, Pill, Quote, RemoveControl, RemovedButton, Seg, StaleNote, Working, costNote, fmtDate, label, useAction, useCase, useTracked } from "../ui.jsx";
+import { Byline, Cite, ErrorNote, ASK_ABOVE, PageHead, Pill, Quote, RemoveControl, RemovedButton, Seg, SpendDialog, StaleNote, Working, costNote, fmtDate, label, useAction, useCase, useTracked } from "../ui.jsx";
 
 const DISPOSITIONS = ["material", "needs_investigation", "not_material", "not_a_conflict"];
 
@@ -75,8 +75,15 @@ export default function Contradictions() {
   const RANK = { high: 0, medium: 1, low: 2 };
   const list = inView.filter((x) => !isMinorOpen(x)).sort((a, b) => (RANK[a.rank] ?? 1) - (RANK[b.rank] ?? 1));
   const minorList = inView.filter(isMinorOpen);
-  const scan = (full = false) => run(async () => {
-    const r = await tracked.post(`/api/cases/${ctx.c.id}/contradictions/scan`, { full });
+  const [ask, setAsk] = useState(null); // a scan waiting for a spending limit
+  // Look up the likely cost first; anything that is not small asks for a limit.
+  const start = (full) => run(async () => {
+    const e = await api.get(`/api/cases/${ctx.c.id}/contradictions/estimate${full ? "?full=1" : ""}`);
+    if (e.mode === "claude" && e.documents && (!e.estimate || e.estimate.high >= ASK_ABOVE)) setAsk({ full, ...e });
+    else await scan(full);
+  });
+  const scan = (full, maxUsd) => run(async () => {
+    const r = await tracked.post(`/api/cases/${ctx.c.id}/contradictions/scan`, { full, ...(maxUsd ? { maxUsd } : {}) });
     if (r.upToDate) setMsg(r.note);
     else setMsg(`Scan complete (${r.mode === "claude" ? `Claude · ${r.model}` : "offline"}, ${r.scope === "incremental" ? `checked ${r.sourcesChecked} new or changed source${r.sourcesChecked === 1 ? "" : "s"} against the rest` : `compared all ${r.sourcesChecked} sources`}): ${r.found} candidate(s), ${r.added} new.${r.alreadyReviewed ? ` ${r.alreadyReviewed} already reviewed or removed earlier (the same statements), not added again.` : ""}${r.minor ? ` ${r.minor} of them ${r.minor === 1 ? "is a minor difference" : "are minor differences"} (a minute between clocks, extra detail in one account), listed separately below.` : ""}${r.note ? ` ${r.note}` : ""}${costNote(r.cost)}`);
     await ctx.reload();
@@ -84,8 +91,8 @@ export default function Contradictions() {
   return (
     <>
       <PageHead title="Contradictions" sub="Candidate discrepancies between sources, classified carefully: a different vantage point or an unsynchronised clock is not the same as a direct conflict. A reviewer records the disposition.">
-        <button className="btn primary" disabled={busy} onClick={() => scan(false)} title="Checks only sources added or changed since the last scan"><ScanSearch />{busy ? "Scanning…" : "Scan for discrepancies"}</button>
-        {ctx.c.cxScan && <button className="btn ghost" disabled={busy} onClick={() => scan(true)} title="Compare every source with every other. Work already done on unchanged sources is reused, not paid for again.">Full rescan</button>}
+        <button className="btn primary" disabled={busy} onClick={() => start(false)} title="Checks only sources added or changed since the last scan"><ScanSearch />{busy ? "Scanning…" : "Scan for discrepancies"}</button>
+        {ctx.c.cxScan && <button className="btn ghost" disabled={busy} onClick={() => start(true)} title="Compare every source with every other. Work already done on unchanged sources is reused, not paid for again.">Full rescan</button>}
       </PageHead>
       <div className="toolbar">
         <Seg value={f} onChange={setF} options={[["open", "Open", ctx.contradictions.filter((x) => x.disposition === "open" && !x.minor).length], ["reviewed", "Reviewed", ctx.contradictions.filter((x) => x.disposition !== "open").length], ["all", "All", ctx.contradictions.length]]} />
@@ -99,11 +106,16 @@ export default function Contradictions() {
           {ctx.c.cxScan.unchecked > 0 && ` ${ctx.c.cxScan.unchecked} possible conflict${ctx.c.cxScan.unchecked === 1 ? " was" : "s were"} found but not checked, and ${ctx.c.cxScan.unchecked === 1 ? "is" : "are"} not listed here. A full rescan checks ${ctx.c.cxScan.unchecked === 1 ? "it" : "them"}.`}
         </p></div>
       )}
+      {ask && (
+        <SpendDialog title={ask.full ? "Full rescan" : "Scan for discrepancies"} action="Start scan" estimate={ask.estimate} onClose={() => setAsk(null)}
+          what={ask.full || !ctx.c.cxScan ? `Claude will compare ${ask.documents} document${ask.documents === 1 ? "" : "s"} with each other.` : `Claude will compare ${ask.documents} new or changed document${ask.documents === 1 ? "" : "s"} with the rest of the case.`}
+          onStart={(maxUsd) => { setAsk(null); scan(ask.full, maxUsd); }} />
+      )}
       <Working tracked={tracked} idleLabel="Comparing sources" />
       {msg && <div className="ok-note">{msg}</div>}
       <ErrorNote error={error} />
       <ul className="cx-list">{list.map((x) => <Card key={x.id} x={x} />)}</ul>
-      {!list.length && <p className="muted">Nothing in this view.</p>}
+      {!list.length && <p className="muted">{ctx.contradictions.length ? "Nothing in this view." : ctx.c.cxScan ? "The last scan found nothing to list." : ctx.passages.length ? "Not scanned yet. Choose “Scan for discrepancies” to compare the documents." : "Add documents under Evidence first, then scan them here."}</p>}
       {minorList.length > 0 && (
         <div className="cx-minor">
           <button className="cites-toggle" aria-expanded={showMinor} onClick={() => setShowMinor((v) => !v)} title="A minute between clocks, extra detail in one account, wording. Nyaya thinks these probably do not matter; check whether they do.">

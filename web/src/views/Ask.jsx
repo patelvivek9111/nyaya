@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Archive, ArchiveRestore, ArrowUp, Check, ChevronRight, CircleAlert, Clock, Columns3, GitCompareArrows, ListChecks, Merge, MessageSquarePlus, Pencil, ShieldAlert, StickyNote, X } from "lucide-react";
 import { api } from "../api.js";
-import { AiBadge, Cite, ErrorNote, LawCite, Notice, Working, fmtDate, fmtUsd, passageLabel, shortName, useAction, useCase, useTracked } from "../ui.jsx";
+import { AiBadge, CheckedText, Cite, ErrorNote, LawCite, Notice, Working, fmtDate, fmtUsd, passageLabel, shortName, useAction, useCase, useTracked } from "../ui.jsx";
 
 const SUGGEST = {
-  prosecution: ["What did Linda Park say about seeing the suspect's face?", "When did Officer Reyes arrive on scene?", "What property was reported missing, and what was recovered?", "Is there any evidence placing Hale inside the residence?"],
-  professional: ["When did Whitcomb learn of the HR complaint?", "What documentation of performance problems exists?", "What happened between the complaint and the termination?", "Was the HR investigation completed?"],
+  prosecution: ["What does each witness say they saw?", "How was the suspect identified?", "What evidence was collected, and by whom?", "What does the record leave unanswered?"],
+  professional: ["Who are the main people, and what is each one's role?", "What happened, in order?", "What do the documents disagree about?", "What does the record leave unanswered?"],
 };
 
 const PROPOSAL = {
@@ -149,7 +149,7 @@ function Sentences({ list, num, law }) {
   const ctx = useCase();
   return list.map((s, i) => (
     <React.Fragment key={i}>
-      <span className={`sent ${s.kind}`} title={s.kind === "unsupported" ? "No valid source citation. Do not rely on this sentence." : s.kind === "general_legal" ? "General legal knowledge. Nyaya could not check this against the law library." : undefined}>{s.text}</span>
+      <span className={`sent ${s.kind}`} title={s.kind === "unsupported" ? "No valid source citation. Do not rely on this sentence." : s.kind === "general_legal" ? "General legal knowledge. Nyaya could not check this against the law library." : undefined}><CheckedText text={s.text} removed={s.blockedCitations} /></span>
       {s.kind === "inference" && <span className="kind inference">inference</span>}
       {s.kind === "unsupported" && <span className="kind unsupported">unsupported</span>}
       {s.kind === "general_legal" && <span className="kind unverified" title="General legal knowledge, not checked against the law library. Verify before relying on it.">unverified</span>}
@@ -158,7 +158,6 @@ function Sentences({ list, num, law }) {
       ))}
       {(s.lawIds ?? []).map((id) => <LawCite key={id} id={id} info={law?.[id]} />)}
       {s.droppedIds?.length > 0 && <span className="kind unsupported" title="Citations that did not match any passage were removed">{s.droppedIds.length} bad cite removed</span>}
-      {s.blockedCitations?.length > 0 && <span className="kind unsupported" title={`Nyaya removed citations it could not verify: ${s.blockedCitations.join("; ")}`}>{s.blockedCitations.length} unverified citation removed</span>}
       {" "}
     </React.Fragment>
   ));
@@ -379,7 +378,7 @@ export default function Ask() {
               </div>
               <Composer value={draft} onChange={setDraft} onSend={send} busy={busy} ai={ai} big />
               <div className="suggest">
-                {(SUGGEST[ctx.c.mode] || []).map((s) => <button key={s} disabled={busy} onClick={() => send(s)}>{s}</button>)}
+                {(ctx.passages.length ? SUGGEST[ctx.c.mode] ?? [] : []).map((s) => <button key={s} disabled={busy} onClick={() => send(s)}>{s}</button>)}
               </div>
               <div className="legend-row">
                 <span><i style={{ background: "var(--surface-3)" }} />Fact, cited</span>

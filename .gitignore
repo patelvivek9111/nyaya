@@ -4,6 +4,9 @@ web/dist/
 *.log
 .claude/
 .env
+deploy/nyaya.env
+deploy/secrets/
+deploy/backups/
 
 # Real-case runs quote the case file: only the free pre-flight summary is kept.
 realbench/results/*.json

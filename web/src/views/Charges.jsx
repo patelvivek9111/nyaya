@@ -4,7 +4,7 @@
 import React, { useEffect, useState } from "react";
 import { ChevronRight, CircleAlert, Gavel, Plus } from "lucide-react";
 import { api, getIdentity } from "../api.js";
-import { AiBadge, Cite, ErrorNote, Notice, Working, fmtDate, fmtUsd, useAction, useCase, useTracked } from "../ui.jsx";
+import { CheckedText, AiBadge, Cite, ErrorNote, Notice, Working, fmtDate, fmtUsd, useAction, useCase, useTracked } from "../ui.jsx";
 
 const STATUS = {
   supported: ["Supported", "t-ok"],
@@ -29,7 +29,7 @@ function ItemList({ title, items }) {
   return (
     <div className="charge-sub">
       <div className="eyebrow">{title}</div>
-      <ul>{items.map((x, i) => <li key={i}>{x.text} <Cites ids={x.passageIds} /></li>)}</ul>
+      <ul>{items.map((x, i) => <li key={i}><CheckedText text={x.text} /> <Cites ids={x.passageIds} /></li>)}</ul>
     </div>
   );
 }
@@ -49,14 +49,14 @@ function Charge({ a, ch, n, onAdopted }) {
       </button>
       {open && (
         <div className="charge-body">
-          {ch.rankingReason && <p className="small">{ch.rankingReason}</p>}
+          {ch.rankingReason && <p className="small"><CheckedText text={ch.rankingReason} /></p>}
           <table className="el-table">
             <thead><tr><th>Must prove</th><th>Record</th><th>Passages</th></tr></thead>
             <tbody>
               {ch.elements.map((el, i) => (
                 <tr key={el.id}>
                   <td><span className="faint">{i + 1}.</span> {el.text}</td>
-                  <td><Status s={el.status} />{el.note && <div className="faint tiny">{el.note}</div>}</td>
+                  <td><Status s={el.status} />{el.note && <div className="faint tiny"><CheckedText text={el.note} /></div>}</td>
                   <td><Cites ids={el.passageIds} /></td>
                 </tr>
               ))}
@@ -65,7 +65,7 @@ function Charge({ a, ch, n, onAdopted }) {
           {ch.enhancements?.length > 0 && (
             <div className="charge-sub">
               <div className="eyebrow">Possible enhancements</div>
-              <ul>{ch.enhancements.map((e) => <li key={e.id}><strong>{e.name}</strong> <span className="muted">{e.cite}</span> <Status s={e.status} /> {e.note} <Cites ids={e.passageIds} /></li>)}</ul>
+              <ul>{ch.enhancements.map((e) => <li key={e.id}><strong>{e.name}</strong> <span className="muted">{e.cite}</span> <Status s={e.status} /> <CheckedText text={e.note} /> <Cites ids={e.passageIds} /></li>)}</ul>
             </div>
           )}
           <ItemList title="Strengths" items={ch.strengths} />
@@ -120,7 +120,7 @@ export default function PossibleCharges() {
           {a.gaps?.length > 0 && (
             <div className="gaps">
               <div className="eyebrow">What the record would still need</div>
-              <ul>{a.gaps.map((g, i) => <li key={i}>{g}</li>)}</ul>
+              <ul>{a.gaps.map((g, i) => <li key={i}><CheckedText text={g} /></li>)}</ul>
             </div>
           )}
           {a.citationsRemoved?.length > 0 && <p className="faint tiny">{a.citationsRemoved.length} unverified citation{a.citationsRemoved.length === 1 ? " was" : "s were"} removed.</p>}

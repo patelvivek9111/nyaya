@@ -54,7 +54,7 @@ function List() {
   useEffect(() => { run(async () => setList(await api.get(`/api/cases/${ctx.c.id}/incoming${all ? "?all=1" : ""}`))); }, [ctx.c.id, all]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <>
-      <PageHead eyebrow="Work product" title="Incoming documents" sub={`Check a document from outside the ${ctx.c.mode === "prosecution" ? "office" : "firm"}, such as a ${ctx.c.mode === "prosecution" ? "defense motion" : "opposing brief or demand letter"}, against the case record. Each factual claim is marked supported, contradicted or not in the record, with the passages. Legal authority is listed for you to verify. Nyaya does not decide who is right.`}>
+      <PageHead eyebrow="Work product" title="Incoming documents" sub={`Check a document from outside the ${ctx.c.mode === "prosecution" ? "office" : "firm"}, such as ${ctx.c.mode === "prosecution" ? "a defense motion" : "an opposing brief or demand letter"}, against the case record. Each factual claim is marked supported, contradicted or not in the record, with the passages. Legal authority is listed for you to verify. Nyaya does not decide who is right.`}>
         <button className="btn primary" onClick={() => setAdding(true)}><Upload />Check a document</button>
       </PageHead>
       <ErrorNote error={error} />
@@ -217,7 +217,7 @@ function ReviewClaim({ x, c, onClose, onSaved }) {
       <blockquote className="serif in-text">“{c.text}”</blockquote>
       <label className="field">What the record shows<select value={status} onChange={(e) => setStatus(e.target.value)}>{Object.entries(ST).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}</select></label>
       <label className="field">Passages (IDs, separated by spaces)<input className="mono" value={ids} onChange={(e) => setIds(e.target.value)} placeholder="SRC-….p004" /></label>
-      <label className="field">Note<textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Park's statement describes a grey hoodie, not an orange jacket." /></label>
+      <label className="field">Note<textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. The statement describes a grey hoodie, not an orange jacket." /></label>
       <ErrorNote error={error} />
       <div className="modal-actions">
         {c.review && <button className="btn ghost" disabled={busy} onClick={() => save({ clear: true })}>Clear review</button>}

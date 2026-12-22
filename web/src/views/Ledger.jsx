@@ -94,7 +94,7 @@ export default function Ledger() {
         <Seg value={f} onChange={setF} options={FILTERS.map((x) => [x, x === "all" ? "All" : label(x), x === "all" ? ctx.assertions.length : counts[x] || 0])} />
         <span className="ml-auto"><RemovedButton collection="assertions" /></span>
       </div>
-      <p className="muted small">To add an assertion, open any source passage (Evidence → a source) and choose “New assertion”, or run “Extract facts” on a source.</p>
+      <p className="muted small">To add an assertion, open any source passage (Evidence → a source) and choose “New assertion”, or choose “Extract” on a source.</p>
       <ul className="ledger">{list.map((a) => <Row key={a.id} a={a} />)}</ul>
       {!list.length && <p className="muted">No assertions in this view.</p>}
     </>

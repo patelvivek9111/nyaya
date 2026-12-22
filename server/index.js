@@ -55,6 +55,11 @@ const PORT = Number(process.env.PORT || 8787);
 }
 
 store.load();
+// A real installation never gets the demo offices: their password is public.
+if (process.env.NYAYA_NO_DEMO === "1" && !store.all("offices").length) {
+  console.error("There is no office yet. Create one with setup (see docs/deployment.md), then start Nyaya again.");
+  process.exit(1);
+}
 if (store.isEmpty() || process.argv.includes("--reseed") || process.argv.includes("--reseed-only")) {
   if (!store.isEmpty()) {
     store.backup(path.join(store.DATA_DIR, "nyaya.backup.db"));
@@ -1389,6 +1394,25 @@ app.post("/api/cases/:id/sources", sizeGuard, upload.array("files"), wrap(async 
   res.json(out);
 }));
 
+// Correct what a document is, or who produced it. The file itself and its
+// fingerprint never change here.
+const SOURCE_KINDS = ["police_report", "witness_statement", "transcript", "evidence_log", "dispatch_record", "media", "email", "deposition", "business_record", "contract", "pleading", "other"];
+app.patch("/api/sources/:id", wrap((req, res) => {
+  const s = need("sources", req.params.id);
+  const patch = {};
+  if (req.body?.kind != null) {
+    if (!SOURCE_KINDS.includes(req.body.kind)) throw bad("Unknown source type.");
+    patch.kind = req.body.kind;
+  }
+  if (req.body?.custodian != null) patch.custodian = String(req.body.custodian).trim().slice(0, 200);
+  const changed = Object.keys(patch).filter((k) => (s[k] ?? "") !== patch[k]);
+  if (!changed.length) return res.json(s);
+  const before = Object.fromEntries(changed.map((k) => [k, s[k] ?? ""]));
+  store.update("sources", s.id, patch);
+  store.audit(s.caseId, actor(req), "source.updated", s.id, { before, after: Object.fromEntries(changed.map((k) => [k, patch[k]])) });
+  res.json(s);
+}));
+
 // Originals are decrypted in memory. A video player asks for one in many
 // small pieces (HTTP Range), so the last few decrypted files are kept for a
 // minute rather than decrypting the whole file for every piece.
@@ -1527,15 +1551,29 @@ function unanalyzed(caseId) {
 }
 app.get("/api/cases/:id/analyze-all", wrap((req, res) => {
   const c = need("cases", req.params.id);
-  res.json({ remaining: unanalyzed(c.id).length });
+  const todo = unanalyzed(c.id);
+  res.json({ remaining: todo.length, estimate: ai.estimateExtraction({ sources: todo, passages: liveData(c.id).passages }) });
 }));
 app.post("/api/cases/:id/analyze-all", wrap(async (req, res) => {
   const c = need("cases", req.params.id);
   const todo = unanalyzed(c.id);
   const batch = todo.slice(0, ANALYZE_BATCH);
   const spend = newSpend();
+  // maxUsd: the most this batch may spend. A document that might go over it
+  // is left for later rather than started.
+  const maxUsd = req.body?.maxUsd == null ? Infinity : Number(req.body.maxUsd);
+  if (!(maxUsd >= 0)) throw bad("The spending limit must be a number of dollars.");
+  const passages = maxUsd < Infinity ? liveData(c.id).passages : [];
   const out = { analyzed: 0, assertions: 0, events: 0, skippedRejected: 0, failed: [], mode: null, model: null };
   for (const [i, s] of batch.entries()) {
+    if (maxUsd < Infinity) {
+      const est = ai.estimateExtraction({ sources: [s], passages });
+      if (!est) throw bad("This model has no known price, so a spending limit cannot be kept. Set the NYAYA_PRICE_ settings.");
+      if (spend.usd + est.high > maxUsd) {
+        out.stopped = `The next document (${s.name}) could go over your spending limit.`;
+        break;
+      }
+    }
     progress.report({ phase: "extracting", label: `Extracting from ${s.name}`, done: i, total: batch.length });
     try {
       const r = await analyzeSource(req, c, s, spend);
@@ -1556,7 +1594,7 @@ app.post("/api/cases/:id/analyze-all", wrap(async (req, res) => {
     }
   }
   store.save();
-  res.json({ ...out, remaining: Math.max(0, todo.length - batch.length), cost: spendOut(spend) });
+  res.json({ ...out, remaining: unanalyzed(c.id).length, cost: spendOut(spend) });
 }));
 
 // ---------------------------------------------------------------------------
@@ -1656,6 +1694,22 @@ app.post("/api/cases/:id/ask", wrap(async (req, res) => {
   res.json(rec);
 }));
 
+// What a scan would cover and probably cost. Nothing is sent to the model.
+app.get("/api/cases/:id/contradictions/estimate", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  const { sources, passages } = liveData(c.id);
+  const full = req.query.full === "1" || !c.cxScan;
+  const scanned = c.cxScan?.sources ?? {};
+  const processed = sources.filter((s) => s.status === "processed");
+  const changed = processed.filter((s) => scanned[s.id] !== s.sha256).map((s) => s.id);
+  const saved = Object.fromEntries(store.all("scanSteps", { caseId: c.id }).map((r) => [r.key, r.result]));
+  res.json({
+    mode: ai.aiStatus("contradictions").mode,
+    documents: full ? processed.length : changed.length,
+    estimate: !full && !changed.length ? { low: 0, high: 0 } : ai.estimateScan({ sources, passages, focusSourceIds: full ? null : changed, saved }),
+  });
+}));
+
 app.post("/api/cases/:id/contradictions/scan", wrap(async (req, res) => {
   const c = need("cases", req.params.id);
   let { sources, passages } = liveData(c.id);
@@ -1679,7 +1733,10 @@ app.post("/api/cases/:id/contradictions/scan", wrap(async (req, res) => {
   }
   const spend = newSpend();
   // maxUsd: the most this scan may spend.
-  const maxUsd = Number(req.body?.maxUsd);
+  const maxUsd = Number(req.body?.maxUsd ?? 0);
+  if (!(maxUsd >= 0)) throw bad("The spending limit must be a number of dollars.");
+  const cxAi = ai.aiStatus("contradictions");
+  if (maxUsd > 0 && cxAi.mode === "claude" && !pricing.priceFor(cxAi.model)) throw bad("This model has no known price, so a spending limit cannot be kept. Set the NYAYA_PRICE_ settings.");
   const budget = maxUsd > 0 ? { max: maxUsd, spent: () => spend.usd } : null;
   // Finished steps are kept, so nothing is paid for twice: an interrupted scan
   // continues where it stopped, and a full rescan sends only what is new.

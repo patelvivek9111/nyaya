@@ -42,7 +42,9 @@ export function SignIn({ onSignedIn }) {
     e.preventDefault();
     run(async () => {
       const r = await api.post("/api/auth/login", { username, password });
-      if (r.mfaRequired) {
+      // A ticket means a code is needed now. (The signed-in user also has
+      // mfaRequired: whether their office requires two-step sign-in.)
+      if (r.ticket) {
         setTicket(r.ticket);
         setPassword("");
         setCode("");

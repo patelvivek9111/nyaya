@@ -968,6 +968,62 @@ const stepKey = (stage, model, text) => crypto.createHash("sha256").update(`${st
 // This one request will fail the same way again; the others can still go ahead.
 const badAnswer = (err) => err.status === 422 || err instanceof SyntaxError || /cut off/.test(err.message);
 
+// The documents of a large case, split into the pieces read one at a time.
+const noteJobs = (sources, passages) => sources.flatMap((source) => {
+  const parts = extractParts(passages.filter((p) => p.sourceId === source.id), CX_NOTE_CHARS);
+  return parts.map((part, i) => ({ source, part, where: parts.length > 1 ? ` (part ${i + 1} of ${parts.length})` : "" }));
+});
+const noteInput = (source, part) => `${source.name}\n${part.map((p) => `${p.id}\n${p.text}`).join("\n")}`;
+
+// ---------------------------------------------------------------------------
+// What a scan or an extraction will probably cost, worked out before anything
+// is sent. The rates come from real runs on a case of 5,946 passages (2.1
+// million characters); a different kind of record can fall outside the range,
+// which is why a limit goes with it.
+//
+// Returns { low, high } in dollars, or null when the model has no known price.
+
+const usdFor = (price, input, output) => (input * price.input + output * price.output) / 1e6;
+const charsOf = (ps) => ps.reduce((n, p) => n + String(p.text ?? "").length, 0);
+
+export function estimateScan({ sources, passages, focusSourceIds = null, saved = {} }) {
+  const { mode, model } = aiStatus("contradictions");
+  if (mode !== "claude") return { low: 0, high: 0 };
+  const price = priceFor(model);
+  if (!price) return null;
+  const chars = charsOf(passages);
+  if (passages.length <= CX_WHOLE) {
+    const input = 3000 + chars * 0.35;
+    return { low: usdFor(price, input, 500), high: usdFor(price, input * 1.6, 4000 + Math.min(28_000, chars * 0.12)) };
+  }
+  let toRead = 0;
+  let notes = 0;
+  for (const { source, part } of noteJobs(sources, passages)) {
+    const done = saved[stepKey("notes", model, noteInput(source, part))];
+    if (done) notes += done.notes?.length ?? 0;
+    else { toRead += charsOf(part); notes += charsOf(part) / 1575; }
+  }
+  const reading = usdFor(price, toRead * 0.55, toRead * 0.055);
+  const matching = usdFor(price, notes * 160, notes * 60);
+  // Up to this many possible conflicts are checked, 20 to a request.
+  const checking = Math.ceil(Math.min(240, 120 + notes / 8) / CX_CHECK_PAIRS) * usdFor(price, 22_000, 8000);
+  // Comparing one new document touches fewer notes, and an earlier comparison
+  // of the same notes is not paid for again.
+  const reused = focusSourceIds || Object.keys(saved).length > 0;
+  return { low: reading * 0.8 + (reused ? 0 : (matching + checking) * 0.6), high: (reading + matching + checking) * 1.3 };
+}
+
+export function estimateExtraction({ sources, passages }) {
+  const { mode, model } = aiStatus("extraction");
+  if (mode !== "claude") return { low: 0, high: 0 };
+  const price = priceFor(model);
+  if (!price) return null;
+  const ids = new Set(sources.map((s) => s.id));
+  const chars = charsOf(passages.filter((p) => ids.has(p.sourceId)));
+  const usd = usdFor(price, chars * 0.6 + sources.length * 2500, chars * 0.75 + sources.length * 400);
+  return { low: usd * 0.5, high: usd * 1.3 };
+}
+
 async function compareLargeCase({ caseRec, sources, passages, focus, touchesFocus, saved, keep, known, listed, budget }) {
   const { model: want } = aiStatus("contradictions");
   const at = new Map(passages.map((p, i) => [p.id, i]));
@@ -996,13 +1052,10 @@ async function compareLargeCase({ caseRec, sources, passages, focus, touchesFocu
   };
 
   // 1. Notes.
-  const jobs = sources.flatMap((source) => {
-    const parts = extractParts(passages.filter((p) => p.sourceId === source.id), CX_NOTE_CHARS);
-    return parts.map((part, i) => ({ source, part, where: parts.length > 1 ? ` (part ${i + 1} of ${parts.length})` : "" }));
-  });
+  const jobs = noteJobs(sources, passages);
   const unread = new Set();
   const noted = await inParallel(jobs, CX_PARALLEL, async ({ source, part, where }) => {
-    const input = `${source.name}\n${part.map((p) => `${p.id}\n${p.text}`).join("\n")}`;
+    const input = noteInput(source, part);
     let data;
     try {
       data = await step({ stage: "notes", sourceId: source.id, input, out: input.length * 0.08, call: () => callClaude({
@@ -1177,6 +1230,9 @@ export async function findContradictions({ caseRec, sources, passages, events = 
   const touchesFocus = (a, b) => !focus || focus.has(sourceOf.get(a)) || focus.has(sourceOf.get(b));
   if (status.mode === "claude" && passages.length > CX_WHOLE) return compareLargeCase({ caseRec, sources, passages, focus, touchesFocus, saved, keep, known, listed, budget });
   if (status.mode === "claude") {
+    // One request, so the limit is checked before it goes out.
+    const est = budget && estimateScan({ sources, passages });
+    if (est && est.high > budget.max) throw Object.assign(new Error(`Nothing was sent: this scan could cost up to $${est.high.toFixed(2)}, more than the limit of $${budget.max.toFixed(2)}.`), { status: 402, expose: true, budget: true });
     const names = focus ? sources.filter((s) => focus.has(s.id)).map((s) => `"${s.name}"`).join(", ") : "";
     const { data, model } = await callClaude({
       system: GUARDRAILS,

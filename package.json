@@ -17,6 +17,7 @@
     "pentest": "node --disable-warning=ExperimentalWarning security/pentest.mjs",
     "perf:large": "node --disable-warning=ExperimentalWarning perf/large-case.mjs",
     "rotate-key": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/rotate-key.js",
+    "backup": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/backup.js",
     "restore": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/restore.js",
     "bench": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning bench/run.js",
     "bench:offline": "node --disable-warning=ExperimentalWarning bench/run.js --offline",

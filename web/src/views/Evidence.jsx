@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AudioLines, Check, FileText, ScanText, Sparkles, Upload as UploadIcon } from "lucide-react";
 import { api } from "../api.js";
-import { ErrorNote, Modal, Notice, PageHead, Pill, Seg, SourceIcon, Working, costNote, fmtDate, label, useAction, useCase, useTracked } from "../ui.jsx";
+import { ASK_ABOVE, ErrorNote, Modal, Notice, PageHead, Pill, Seg, SourceIcon, SpendDialog, Working, costNote, fmtDate, label, useAction, useCase, useTracked } from "../ui.jsx";
 
 // Where a source's text came from when it was not in the file itself.
 export function textFromLabel(tf) {
@@ -44,6 +44,24 @@ function AddTranscript({ s, onClose }) {
 }
 
 const KINDS = ["police_report", "witness_statement", "transcript", "evidence_log", "dispatch_record", "media", "email", "deposition", "business_record", "contract", "pleading", "other"];
+
+// Correct what a document is or who produced it, after it was added.
+function EditSource({ s, onClose }) {
+  const ctx = useCase();
+  const [kind, setKind] = useState(s.kind);
+  const [custodian, setCustodian] = useState(s.custodian ?? "");
+  const { busy, error, run } = useAction();
+  const save = () => run(async () => { await api.patch(`/api/sources/${s.id}`, { kind, custodian }); await ctx.reload(); onClose(); });
+  return (
+    <Modal title={`Details: ${s.name}`} onClose={onClose}>
+      <label className="field">Source type<select autoFocus value={kind} onChange={(e) => setKind(e.target.value)}>{KINDS.map((k) => <option key={k} value={k}>{label(k)}</option>)}</select></label>
+      <label className="field">Custodian<input value={custodian} maxLength={200} onChange={(e) => setCustodian(e.target.value)} placeholder="Who produced it" /></label>
+      <p className="small muted">The file and its fingerprint do not change. The correction is recorded in the audit log.</p>
+      <ErrorNote error={error} />
+      <div className="modal-actions"><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy} onClick={save}>Save</button></div>
+    </Modal>
+  );
+}
 
 function fmtSize(n) {
   if (n < 1024) return `${n} B`;
@@ -143,6 +161,7 @@ export default function Evidence() {
   const [msg, setMsg] = useState(null);
   const processed = ctx.sources.filter((s) => s.status === "processed").length;
   const [manual, setManual] = useState(null);
+  const [editing, setEditing] = useState(null);
   const [converting, setConverting] = useState(null);
   const claude = !!ctx.status?.aiFor?.ocr;
   const tx = ctx.status?.transcription;
@@ -181,6 +200,7 @@ export default function Evidence() {
   // left or the person stops it. With Claude on, say first how many
   // documents will be sent.
   const [left, setLeft] = useState(null);
+  const [ask, setAsk] = useState(null); // waiting for a spending limit
   const [allRun, setAllRun] = useState(null);
   const stopAll = useRef(false);
   const claudeExtract = !!ctx.status?.aiFor?.extraction;
@@ -189,8 +209,13 @@ export default function Evidence() {
     api.get(`/api/cases/${ctx.c.id}/analyze-all`).then((r) => live && setLeft(r.remaining), () => {});
     return () => { live = false; };
   }, [ctx.c.id, ctx.sources.length, ctx.sources.filter((s) => s.analyzedAt).length]); // eslint-disable-line react-hooks/exhaustive-deps
-  const analyzeAll = () => run(async () => {
-    if (claudeExtract && !window.confirm(`Send ${left} document${left === 1 ? "" : "s"} to Anthropic (Claude) to extract assertions and events? This uses your Claude allowance; the cost is shown as it goes. You can stop between batches.`)) return;
+  const startAll = () => run(async () => {
+    if (!claudeExtract) return analyzeAll();
+    const { remaining, estimate } = await api.get(`/api/cases/${ctx.c.id}/analyze-all`);
+    if (!estimate || estimate.high >= ASK_ABOVE) return setAsk({ remaining, estimate });
+    if (window.confirm(`Send ${remaining} document${remaining === 1 ? "" : "s"} to Anthropic (Claude) to extract facts and events? Likely cost: less than $${ASK_ABOVE.toFixed(2)}.`)) await analyzeAll();
+  });
+  const analyzeAll = (maxUsd = null) => run(async () => {
     stopAll.current = false;
     setMsg(null);
     const total = left;
@@ -198,7 +223,7 @@ export default function Evidence() {
     setAllRun({ done: 0, total });
     try {
       for (;;) {
-        const r = await api.post(`/api/cases/${ctx.c.id}/analyze-all`);
+        const r = await api.post(`/api/cases/${ctx.c.id}/analyze-all`, maxUsd ? { maxUsd: Math.max(0, maxUsd - (sum.usd ?? 0)) } : {});
         sum.analyzed += r.analyzed;
         sum.assertions += r.assertions;
         sum.events += r.events;
@@ -234,8 +259,13 @@ export default function Evidence() {
             <Seg value={filter} onChange={setFilter} options={[["all", "All", ctx.sources.length], ["processed", "Processed", processed], ["problems", "Needs attention", ctx.sources.length - processed]]} />
             {allRun
               ? <><span className="small muted" role="status">Extracting: {allRun.done} of {allRun.total} documents</span><button className="btn sm" onClick={() => { stopAll.current = true; }}>Stop after this batch</button></>
-              : left > 0 && <button className="btn sm" disabled={busy} onClick={analyzeAll} title="Extract assertion and event candidates from every document not analysed yet"><Sparkles />Extract from all new ({left})</button>}
+              : left > 0 && <button className="btn sm" disabled={busy} onClick={startAll} title="Extract assertion and event candidates from every document not analysed yet"><Sparkles />Extract from all new ({left})</button>}
           </div>
+          {ask && (
+            <SpendDialog title="Extract facts and events" action="Start" estimate={ask.estimate} onClose={() => setAsk(null)}
+              what={`Claude will read ${ask.remaining} document${ask.remaining === 1 ? "" : "s"} and suggest facts and events for you to review. You can also stop between batches.`}
+              onStart={(maxUsd) => { setAsk(null); analyzeAll(maxUsd); }} />
+          )}
           <Working tracked={tracked} idleLabel="Extracting facts and events" />
           {msg && <div className="ok-note">{msg} <a href={`#/case/${ctx.c.id}/assertions`}>Review in ledger →</a></div>}
           <ErrorNote error={error} />
@@ -243,6 +273,7 @@ export default function Evidence() {
             <table className="table">
               <thead><tr><th>Source</th><th>Status</th><th className="right">Size</th><th></th></tr></thead>
               <tbody>
+                {!shown.length && <tr><td colSpan={4} className="muted">{ctx.sources.length ? "Nothing in this view." : "No documents yet. Add the first ones on the right, then choose Extract to pull out facts and events."}</td></tr>}
                 {shown.map((s) => {
                   const tone = ["failed", "unsupported", "empty"].includes(s.status) ? "bad" : s.status === "duplicate" ? "warn" : "";
                   return (
@@ -252,7 +283,7 @@ export default function Evidence() {
                           <span className={`file-ic ${tone}`}><SourceIcon kind={s.kind} name={s.name} /></span>
                           <div className="grow">
                             <button className="link plain" style={{ fontWeight: 500 }} onClick={() => ctx.openSource(s.id)}>{s.name}</button>
-                            <div className="muted small">{label(s.kind)} · {s.custodian || "No custodian"} · {s.pageCount} pp · {s.passageCount} ¶</div>
+                            <div className="muted small">{label(s.kind)} · {s.custodian || "No custodian"} · {s.pageCount} pp · {s.passageCount} ¶ <button className="link-btn" onClick={() => setEditing(s)} aria-label={`Change the type or custodian of ${s.name}`}>Edit</button></div>
                             <div className="faint tiny mono" title={s.sha256}>sha256 {s.sha256.slice(0, 16)}… · {fmtDate(s.ingestedAt)}</div>
                             {s.error && <div className={`small ${tone === "warn" ? "t-warn" : "t-bad"}`} style={{ marginTop: 4 }}>{s.error}</div>}
                             {s.textFrom && <div className="small t-warn" style={{ marginTop: 4 }}>{textFromLabel(s.textFrom)}</div>}
@@ -292,6 +323,7 @@ export default function Evidence() {
           <Expected />
         </div>
       </div>
+      {editing && <EditSource s={editing} onClose={() => setEditing(null)} />}
       {manual && <AddTranscript s={manual} onClose={() => setManual(null)} />}
     </>
   );

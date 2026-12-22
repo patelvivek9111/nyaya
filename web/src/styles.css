@@ -1205,3 +1205,16 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; margin:
 .facts-dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 12px 0; }
 .facts-dl dt { color: var(--muted); }
 .facts-dl dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+
+/* A legal citation the server took out because it could not be found. */
+.cite-removed { font: 500 11px var(--sans); color: var(--warn); background: var(--warn-bg); border-radius: 5px; padding: 1px 6px; white-space: nowrap; cursor: help; }
+
+/* First steps in a new case */
+.first-steps { margin-bottom: 22px; }
+.first-steps ol { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
+.first-steps li { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 9px; }
+.first-steps li a { font-weight: 500; text-decoration: underline; text-underline-offset: 3px; }
+.first-steps li.done { color: var(--muted); }
+.step-mark { width: 18px; height: 18px; margin-top: 1px; border: 1.5px solid var(--line); border-radius: 50%; display: grid; place-items: center; }
+.done .step-mark { background: var(--ok-bg); border-color: transparent; color: var(--ok); }
+.step-mark svg { width: 11px; height: 11px; }

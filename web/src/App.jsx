@@ -238,7 +238,7 @@ function HomeShell({ cases, reload, status, foot, admin }) {
           {admin ? <div className="content"><Admin /></div> : <Home cases={cases} reload={reload} status={status} onNew={() => setOpen(true)} />}
         </div>
       </div>
-      {open && <NewCase onClose={() => setOpen(false)} reload={reload} />}
+      {open && <NewCase onClose={() => setOpen(false)} reload={reload} cases={cases} />}
     </div>
   );
 }
