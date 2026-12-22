@@ -16,18 +16,30 @@ const KIND = (schema) => {
   if (req.includes("assertions") && req.includes("events")) return "extraction";
   if (req.includes("sentences") && req.includes("abstained")) return "questions";
   if (req.includes("contradictions")) return "contradictions";
+  if (req.includes("searches")) return "plan";
+  if (req.includes("notes")) return "notes";
+  if (req.includes("pairs")) return "match";
+  if (req.includes("findings")) return "sort";
   return "other";
 };
 
-function answerFor(kind, ids) {
+function answerFor(kind, ids, plan) {
   if (kind === "extraction") return { assertions: ids.map((id) => ({ text: `Claim read from ${id}.`, attributed_to: "Witness", kind: "fact", passage_ids: [id], confidence: 0.9 })), events: [] };
   if (kind === "questions") return { abstained: false, sentences: [{ heading: "", layout: "paragraph", text: "The record says so.", kind: "fact", passage_ids: ids.slice(0, 1) }], gaps: [] };
   if (kind === "contradictions") return { contradictions: [] };
+  if (kind === "plan") return plan;
+  if (kind === "notes") return { notes: [] };
+  if (kind === "match") return { pairs: [] };
+  if (kind === "sort") return { findings: [] };
   return {};
 }
 
 export async function startFakeClaude() {
-  const calls = { extraction: 0, questions: 0, contradictions: 0, other: 0 };
+  const calls = { extraction: 0, questions: 0, contradictions: 0, plan: 0, notes: 0, match: 0, sort: 0, other: 0 };
+  const usage = {}; // kind -> (request text) => { input, output } tokens to report
+  const answers = {}; // kind -> (request text, passage ids) => answer, to override the default
+  const plan = { searches: [], documents: [] }; // the search plan it answers with
+  const last = {}; // kind -> the last request's text
   const failing = new Map(); // kind -> calls to let through before failing once
   const cutting = new Set(); // kinds whose next answer is cut off (paid for, unusable)
   const server = http.createServer((req, res) => {
@@ -48,16 +60,17 @@ export async function startFakeClaude() {
       }
       calls[kind]++;
       const text = (msg.messages ?? []).flatMap((m) => m.content ?? []).map((c) => c.text ?? "").join("\n");
+      last[kind] = text;
       const ids = [...new Set([...text.matchAll(/<passage id="([^"]+)"/g)].map((m) => m[1]))];
-      const out = JSON.stringify(answerFor(kind, ids));
+      const out = JSON.stringify(answers[kind]?.(text, ids) ?? answerFor(kind, ids, plan));
       const ev = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
       res.writeHead(200, { "content-type": "text/event-stream" });
-      ev("message_start", { message: { id: `msg_${Date.now()}`, type: "message", role: "assistant", model: msg.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1000, output_tokens: 1 } } });
+      ev("message_start", { message: { id: `msg_${Date.now()}`, type: "message", role: "assistant", model: msg.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: usage[kind]?.(text).input ?? 1000, output_tokens: 1 } } });
       ev("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
       ev("content_block_delta", { index: 0, delta: { type: "text_delta", text: out } });
       ev("content_block_stop", { index: 0 });
       const cut = cutting.delete(kind);
-      ev("message_delta", { delta: { stop_reason: cut ? "max_tokens" : "end_turn", stop_sequence: null }, usage: { output_tokens: 100 } });
+      ev("message_delta", { delta: { stop_reason: cut ? "max_tokens" : "end_turn", stop_sequence: null }, usage: { output_tokens: usage[kind]?.(text).output ?? 100 } });
       ev("message_stop", {});
       res.end();
     });
@@ -67,6 +80,10 @@ export async function startFakeClaude() {
   return {
     url,
     calls,
+    answers,
+    usage,
+    plan,
+    last,
     // A test key for the fake only; the base URL keeps every request local.
     env: { ANTHROPIC_BASE_URL: url, ANTHROPIC_API_KEY: "test-fake-claude-key" },
     failNext: (kind) => failing.set(kind, 0),

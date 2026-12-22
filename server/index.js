@@ -1658,20 +1658,42 @@ app.post("/api/cases/:id/ask", wrap(async (req, res) => {
 
 app.post("/api/cases/:id/contradictions/scan", wrap(async (req, res) => {
   const c = need("cases", req.params.id);
-  const { sources, passages } = liveData(c.id);
-  // Incremental by default: only sources added or changed since the last
-  // scan are compared (against related passages from the rest of the case).
+  let { sources, passages } = liveData(c.id);
+  // sourceIds: compare only these documents with each other. The case's scan
+  // record is left alone, so a later scan still covers everything.
+  const only = Array.isArray(req.body?.sourceIds) && req.body.sourceIds.length ? new Set(req.body.sourceIds.map(String)) : null;
+  if (only) {
+    if ([...only].some((id) => !sources.some((s) => s.id === id))) throw bad("One of the chosen sources is not in this case.");
+    sources = sources.filter((s) => only.has(s.id));
+    passages = passages.filter((p) => only.has(p.sourceId));
+  }
+  // Incremental by default: only pairs that involve a source added or changed
+  // since the last scan are looked for.
   // Offline mode costs nothing, so it always rescans everything.
   const processed = sources.filter((s) => s.status === "processed");
   const scanned = c.cxScan?.sources ?? {};
   const changed = processed.filter((s) => scanned[s.id] !== s.sha256).map((s) => s.id);
-  const incremental = ai.aiStatus("contradictions").mode === "claude" && !req.body?.full && Boolean(c.cxScan);
+  const incremental = !only && ai.aiStatus("contradictions").mode === "claude" && !req.body?.full && Boolean(c.cxScan);
   if (incremental && !changed.length) {
     return res.json({ mode: "claude", model: null, found: 0, added: 0, scope: "none", upToDate: true, note: "No sources were added or changed since the last scan, so nothing was sent to the model. Use a full rescan to compare everything again." });
   }
   const spend = newSpend();
-  const result = await metered(c.id, "contradictions", actor(req), () => ai.findContradictions({ caseRec: c, sources, passages, events: live("events", c.id), focusSourceIds: incremental ? changed : null }), spend);
-  store.update("cases", c.id, { cxScan: { at: new Date().toISOString(), sources: Object.fromEntries(processed.map((s) => [s.id, s.sha256])) } });
+  // maxUsd: the most this scan may spend.
+  const maxUsd = Number(req.body?.maxUsd);
+  const budget = maxUsd > 0 ? { max: maxUsd, spent: () => spend.usd } : null;
+  // Finished steps are kept, so nothing is paid for twice: an interrupted scan
+  // continues where it stopped, and a full rescan sends only what is new.
+  const saved = Object.fromEntries(store.all("scanSteps", { caseId: c.id }).map((r) => [r.key, r.result]));
+  const keep = (r) => store.insert("scanSteps", { caseId: c.id, ...r, at: new Date().toISOString() });
+  const known = store.all("contradictions", { caseId: c.id }).filter((x) => x.method === "ai");
+  const listed = known.filter((x) => x.disposition === "open" && actions.isLive(x));
+  const result = await metered(c.id, "contradictions", actor(req), () => ai.findContradictions({ caseRec: c, sources, passages, events: live("events", c.id), focusSourceIds: incremental ? changed : null, saved, keep, known, listed, budget }), spend);
+  const unread = new Set(result.unread ?? []);
+  if (!only) store.update("cases", c.id, { cxScan: { at: new Date().toISOString(), sources: Object.fromEntries(processed.filter((s) => !unread.has(s.id)).map((s) => [s.id, s.sha256])), mode: result.mode, unchecked: (result.unchecked ?? 0) + (incremental ? c.cxScan.unchecked ?? 0 : 0) } });
+  for (const [id, rank] of Object.entries(result.ranks ?? {})) {
+    const x = store.get("contradictions", id);
+    if (x?.disposition === "open") store.update("contradictions", id, { rank, minor: Boolean(x.minor) || rank === "low" });
+  }
   const existing = store.all("contradictions", { caseId: c.id });
   const key = (a, b) => [a, b].sort().join("|");
   const seen = new Set(existing.map((x) => key(x.a, x.b)));
@@ -1690,13 +1712,19 @@ app.post("/api/cases/:id/contradictions/scan", wrap(async (req, res) => {
     if (decided.has(fp)) { alreadyReviewed++; continue; }
     if (pending.has(fp)) continue;
     pending.add(fp);
-    store.insert("contradictions", { caseId: c.id, a: x.passage_a, b: x.passage_b, fp, category: x.category, description: x.description, minor: Boolean(x.minor), disposition: "open", rationale: "", reviewer: null, reviewedAt: null, method: result.mode === "claude" ? "ai" : "heuristic", model: result.model, createdAt: new Date().toISOString(), createdBy: actor(req).name }, { persist: false });
+    // The same difference as one already listed: shown on that one.
+    const first = x.sameAsId && store.get("contradictions", x.sameAsId);
+    if (first) {
+      if (!first.also?.some((y) => y.a === x.passage_a && y.b === x.passage_b)) store.update("contradictions", first.id, { also: [...(first.also ?? []), { a: x.passage_a, b: x.passage_b, description: x.description }] });
+      continue;
+    }
+    store.insert("contradictions", { caseId: c.id, a: x.passage_a, b: x.passage_b, fp, rank: x.rank ?? null, also: x.also ?? [], category: x.category, description: x.description, minor: Boolean(x.minor), disposition: "open", rationale: "", reviewer: null, reviewedAt: null, method: result.mode === "claude" ? "ai" : "heuristic", model: result.model, createdAt: new Date().toISOString(), createdBy: actor(req).name }, { persist: false });
     added++;
   }
-  const scope = incremental ? "incremental" : "full";
-  store.audit(c.id, actor(req), "contradictions.scanned", c.id, { mode: result.mode, model: result.model, found: result.contradictions.length, added, alreadyReviewed, scope, sourcesChecked: incremental ? changed.length : processed.length, minor: result.minor ?? 0 }, { persist: false });
+  const scope = only ? "selected" : incremental ? "incremental" : "full";
+  store.audit(c.id, actor(req), "contradictions.scanned", c.id, { mode: result.mode, model: result.model, found: result.contradictions.length, added, alreadyReviewed, scope, sourcesChecked: incremental ? changed.length : processed.length, minor: result.minor ?? 0, merged: result.merged ?? 0, unchecked: result.unchecked ?? 0 }, { persist: false });
   store.save();
-  res.json({ mode: result.mode, model: result.model, found: result.contradictions.length, added, alreadyReviewed, scope, sourcesChecked: incremental ? changed.length : processed.length, minor: result.minor ?? 0, note: result.note ?? null, cost: spendOut(spend) });
+  res.json({ mode: result.mode, model: result.model, found: result.contradictions.length, added, alreadyReviewed, scope, sourcesChecked: incremental ? changed.length : processed.length, minor: result.minor ?? 0, note: result.note ?? null, again: result.again ?? [], unchecked: result.unchecked ?? 0, merged: result.merged ?? 0, candidates: result.candidates ?? null, slight: result.slight ?? 0, groups: result.groups ?? null, cost: spendOut(spend) });
 }));
 
 app.post("/api/cases/:id/challenge", wrap(async (req, res) => {

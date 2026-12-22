@@ -4,7 +4,7 @@ import * as store from "./store.js";
 import { hashPassword } from "./auth.js";
 
 // Everything that belongs to a case.
-export const CASE_CONTENT = ["sources", "passages", "assertions", "events", "issues", "contradictions", "disclosures", "qa", "tables", "documents", "revisions", "incoming", "chargeAnalyses", "extractParts"];
+export const CASE_CONTENT = ["sources", "passages", "assertions", "events", "issues", "contradictions", "disclosures", "qa", "tables", "documents", "revisions", "incoming", "chargeAnalyses", "extractParts", "scanSteps"];
 
 const USERNAME = /^[a-z0-9][a-z0-9._-]{1,39}$/;
 

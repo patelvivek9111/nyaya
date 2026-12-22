@@ -288,17 +288,7 @@
     {
       "id": "q16",
       "question": "Could Sergeant Goldsborough identify the officers in the car that took over the pursuit?",
-      "keywords": [
-        [
-          "windshield",
-          "could see",
-          "can see",
-          "saw their faces",
-          "knew it was them",
-          "identif",
-          "recogni"
-        ]
-      ],
+      "keywords": [["faces", "knew it was them"]],
       "support": [
         "07",
         "12"
@@ -377,14 +367,7 @@
         "08",
         "13"
       ],
-      "keywords": [
-        [
-          "identif",
-          "windshield",
-          "recogni",
-          "know who"
-        ]
-      ]
+      "keywords": [["identif", "windshield", "recogni", "know who", "knew who", "faces"]]
     },
     {
       "id": "x4",
@@ -400,14 +383,7 @@
         "12",
         "13"
       ],
-      "keywords": [
-        [
-          "radio",
-          "air",
-          "broadcast",
-          "heard"
-        ]
-      ]
+      "keywords": [["radio", "air", "broadcast"], ["not hear", "n't hear", "heard nothing", "nothing from", "never heard"]]
     }
   ],
   "timeline": [

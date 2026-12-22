@@ -83,7 +83,7 @@ export function renderReport(b) {
     section("Reviewed propositions", `<p class="muted">Only assertions a reviewer has accepted or edited appear here. ${pendingCount} assertion(s) await review and are excluded.</p>${facts}`),
     section("Chronology", `<p class="muted">Times are shown as each source states them. Disputed events are not silently resolved.</p>${timeline}`),
     section(isPro ? "Elements and issues matrix" : "Issues matrix", matrix),
-    section("Contradiction and discrepancy review", cx),
+    section("Contradiction and discrepancy review", `<p class="muted">This list may not be complete: the comparison can miss real conflicts.${c.cxScan?.unchecked > 0 ? ` ${c.cxScan.unchecked} possible conflict(s) were found but not checked and are not listed.` : ""}</p>${cx}`),
     dq,
     b.photos ? section("People photos", photosSection(b.photos)) : "",
   ].join("");

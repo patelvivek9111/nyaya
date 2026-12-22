@@ -4,7 +4,7 @@
 //
 //   node realbench/run.mjs --case oneil-0470-17 --record <exhibit folder> [--media <folder>]
 //        [--data <folder> | --fresh] [--stages ask,scan,extract] [--max-usd 10]
-//        [--dry-run] [--retry-failed] [--offline] [--keep]
+//        [--dry-run] [--retry-failed] [--reask q1,q16] [--scan-only 05,06] [--rescan] [--offline] [--keep]
 //
 // Nothing is paid for twice:
 // --data reuses a kept data folder (a paid run needs it, or --fresh to start
@@ -17,6 +17,7 @@
 // A call that was paid for and failed (cut off, refused, unreadable) is not
 //   retried, since it would fail the same way, unless --retry-failed. Billing,
 //   credential and rate-limit errors cost nothing and are retried next run.
+// --reask pays to ask the named questions again, after Nyaya itself changed.
 // A data folder made by a paid run is never used offline (offline analysis
 //   would mark sources as done with heuristic results), and only one run at a
 //   time can use a data folder.
@@ -36,7 +37,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { startServer, client, BENCH } from "../tests/helpers/server.js";
 import { search } from "../server/search.js";
-import { extractParts, cxGroups } from "../server/ai.js";
+import { extractParts } from "../server/ai.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -217,9 +218,12 @@ async function main() {
     const caseNow = await api.get(`/api/cases/${c.id}`);
     const scanned = caseNow.case?.cxScan?.sources ?? null;
     const toScan = caseNow.sources.filter((x) => x.status === "processed" && (!scanned || scanned[x.id] !== x.sha256));
-    const scanKey = `scan:${model}:${toScan.map((x) => x.sha256).sort().join(",")}`;
-    if (stages.includes("scan") && toScan.length && !dry && !stopped && !(state.failed[scanKey] && !flag("--retry-failed")) && !(await capHit("the contradiction scan"))) {
-      const scan = await longCall(srv.url, api.cookie(), "POST", `/api/cases/${c.id}/contradictions/scan`);
+    // --scan-only 05,06: compare just these exhibits (a cheap trial; their notes are kept for the full scan).
+    const scanOnly = opt("--scan-only")?.split(",") ?? null;
+    const scanKey = `scan${scanOnly ? `-${scanOnly}` : ""}:${model}:${toScan.map((x) => x.sha256).sort().join(",")}`;
+    if (stages.includes("scan") && (toScan.length || flag("--rescan")) && !dry && !stopped && !(state.failed[scanKey] && !flag("--retry-failed")) && !(await capHit("the contradiction scan"))) {
+      const scan = await longCall(srv.url, api.cookie(), "POST", `/api/cases/${c.id}/contradictions/scan`, { full: flag("--rescan"), ...(scanOnly ? { sourceIds: scanOnly.map((n) => srcByNo[n].id) } : {}), ...(Number.isFinite(maxUsd) ? { maxUsd: maxUsd - await spent() } : {}) });
+      if (scan.ok) { state.lastScan = scan.data; saveState(); log(`  scan detail: ${JSON.stringify({ ...scan.data, again: scan.data.again?.length })}`); }
       if (!scan.ok) {
         errors.push(`scan: ${scan.data?.error ?? scan.status}`);
         if (freeFailure(scan.data?.error)) stopped = String(scan.data.error).slice(0, 200);
@@ -239,12 +243,13 @@ async function main() {
     const toAsk = [];
     for (const q of key.questions) {
       const k = answerKey(q);
-      const kept = state.answers[k];
+      const reask = (opt("--reask") ?? "").split(",").includes(q.id);
+      const kept = reask ? null : state.answers[k];
       if (kept) { answers[q.id] = kept; continue; }
       if (state.failed[`ask:${k}`] && !flag("--retry-failed")) { answers[q.id] = { sentences: [], abstained: false, error: state.failed[`ask:${k}`] }; continue; }
       if (dry) { if (stages.includes("ask")) toAsk.push(q); answers[q.id] = { sentences: [], abstained: false, error: "not asked" }; continue; }
       if (!stages.includes("ask") || stopped || (await capHit(`question ${q.id}`))) { answers[q.id] = { sentences: [], abstained: false, error: "not asked" }; continue; }
-      const r = await longCall(srv.url, api.cookie(), "POST", `/api/cases/${c.id}/ask`, { question: q.question });
+      const r = await longCall(srv.url, api.cookie(), "POST", `/api/cases/${c.id}/ask`, { question: q.question, ...(reask ? { fresh: true } : {}) });
       if (!r.ok) {
         errors.push(`ask ${q.id}: ${r.data?.error ?? r.status}`);
         if (freeFailure(r.data?.error)) stopped = String(r.data.error).slice(0, 200);
@@ -286,9 +291,9 @@ async function main() {
 }
 
 // What a run would send, priced at rates measured on this case's first paid
-// run (Opus 5.5 at $4 / $20 per million tokens; 0.88 input and 0.64 output
-// tokens per character extracted). An estimate, not a quote.
-const RATE = { in: 4 / 1e6, out: 20 / 1e6, tokPerChar: 0.88, extractOutPerChar: 0.64, askOut: 3000, scanOut: 15000 };
+// run (Opus 5.5 at $4 / $20 per million tokens; 0.5 input tokens per
+// character over the questions step, 0.64 output per character extracted). An estimate, not a quote.
+const RATE = { in: 4 / 1e6, out: 20 / 1e6, tokPerChar: 0.5, extractOutPerChar: 0.64, askOut: 3000, noteOutPerChar: 0.08, scanCompare: 3 };
 function dryReport({ plan, toExtract, toScan, toAsk, caseNow, spentUsd, maxUsd }) {
   const live = new Set(caseNow.sources.filter((x) => x.status === "processed").map((x) => x.id));
   const P = caseNow.passages.filter((p) => live.has(p.sourceId));
@@ -298,11 +303,13 @@ function dryReport({ plan, toExtract, toScan, toAsk, caseNow, spentUsd, maxUsd }
   for (const s of toExtract) { const ps = P.filter((p) => p.sourceId === s.id); const c = chars(ps); ex.calls += extractParts(ps).length; ex.usd += usd(c, c * RATE.extractOutPerChar); }
   let sc = { calls: 0, usd: 0 };
   if (toScan.length) {
+    // Notes: each document read once. Then matching, and checking the pairs.
+    // Notes already saved from an earlier scan are not known here, so this is
+    // the most it would cost.
     const scanIds = new Set(toScan.map((x) => x.id));
-    const groups = cxGroups(caseNow.sources.filter((x) => scanIds.has(x.id)), P.filter((p) => scanIds.has(p.sourceId)));
-    const avg = chars(P) / Math.max(1, P.length);
-    sc.calls = Math.max(1, groups.length);
-    sc.usd = sc.calls * usd(450 * avg, RATE.scanOut);
+    const c = chars(P.filter((p) => scanIds.has(p.sourceId)));
+    sc.calls = Math.ceil(c / 60_000) + toScan.length;
+    sc.usd = usd(c, c * RATE.noteOutPerChar) + RATE.scanCompare;
   }
   let ak = { calls: toAsk.length, usd: 0 };
   for (const q of toAsk) { const ctx = P.length <= 400 ? P : search(P, q.question, 400).map((h) => h.passage); ak.usd += usd(chars(ctx), RATE.askOut); }

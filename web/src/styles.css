@@ -1132,6 +1132,9 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: none; }
 .check-label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
 .office-settings .kv select { max-width: 200px; }
 .cx-minor { margin-top: 18px; }
+.cx-also { margin: 12px 0; font-size: 13px; }
+.cx-also summary { cursor: pointer; min-height: 24px; }
+.cx-also p { margin: 6px 0 10px; }
 .issue-law { margin: 4px 0 10px; }
 .issue-law .row { gap: 8px; align-items: center; }
 .law-chip { display: inline-flex; align-items: center; gap: 2px; }

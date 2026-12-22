@@ -53,3 +53,82 @@ export function search(passages, query, k = 12) {
   });
   return scored.filter((s) => s.score > 0).sort((a, b2) => b2.score - a.score).slice(0, k);
 }
+
+// Chooses which passages of a large record Claude reads for one task. Unlike
+// search(), it takes several wordings of the same need (a question seldom uses
+// the documents' own words) and gives each an equal share of the room:
+//  - a passage from a document whose name matches ("Goldsborough" in "DPA
+//    interview of Sergeant Goldsborough") counts as mentioning that word;
+//  - a passage next to a strong match gets part of its score, since transcripts
+//    split a question from its answer;
+//  - documents named in focus are also searched on their own;
+//  - every document keeps a few of its best passages, so none is invisible.
+// Returned in the record's own order.
+const NAME_WEIGHT = 0.5;
+const NEIGHBOUR_WEIGHT = 0.4;
+const PER_SOURCE = 3;
+export function selectPassages({ passages, sources = [], queries, focus = [], limit = 400 }) {
+  if (passages.length <= limit) return passages;
+  const qs = [...new Set(queries.map((q) => String(q ?? "").trim()).filter(Boolean))].map((q) => [...new Set(tokenize(q))]).filter((q) => q.length);
+  if (!qs.length) return [];
+  const docs = passages.map((p) => {
+    const tf = new Map();
+    const tokens = tokenize(`${p.speaker ?? ""} ${p.text}`);
+    for (const t of tokens) tf.set(t, (tf.get(t) ?? 0) + 1);
+    return { tf, len: tokens.length };
+  });
+  const N = docs.length;
+  const avg = docs.reduce((n, d) => n + d.len, 0) / N || 1;
+  const df = new Map();
+  for (const d of docs) for (const t of d.tf.keys()) df.set(t, (df.get(t) ?? 0) + 1);
+  const names = new Map(sources.map((s) => [s.id, new Set(tokenize(s.name ?? ""))]));
+  const nameDf = (t) => { let n = 0; for (const set of names.values()) if (set.has(t)) n++; return n; };
+  const focused = new Set(focus);
+
+  const lists = [];
+  const best = new Array(N).fill(0);
+  for (const q of qs) {
+    const terms = q.map((t) => ({ t, idf: Math.log(1 + (N - (df.get(t) ?? 0) + 0.5) / ((df.get(t) ?? 0) + 0.5)), name: nameDf(t) }));
+    const own = docs.map((d, i) => {
+      let score = 0;
+      for (const { t, idf, name } of terms) {
+        const f = d.tf.get(t) ?? 0;
+        if (f) score += idf * ((f * 2.4) / (f + 1.4 * (0.25 + (0.75 * d.len) / avg)));
+        if (name && names.get(passages[i].sourceId)?.has(t)) score += NAME_WEIGHT * Math.log(1 + names.size / name);
+      }
+      return score;
+    });
+    const near = (i, j) => (passages[j]?.sourceId === passages[i].sourceId ? own[j] : 0);
+    const score = own.map((v, i) => v + NEIGHBOUR_WEIGHT * Math.max(near(i, i - 1), near(i, i + 1)));
+    const top = Math.max(...score) || 1;
+    score.forEach((v, i) => { best[i] = Math.max(best[i], v / top); });
+    const order = score.map((v, i) => i).filter((i) => score[i] > 0).sort((a, b) => score[b] - score[a] || a - b);
+    lists.push(order);
+    if (focused.size) lists.push(order.filter((i) => focused.has(passages[i].sourceId)));
+  }
+
+  const keep = new Set();
+  const taken = new Set(); // hits already used, as opposed to kept as a neighbour
+  const perSource = new Map();
+  for (const i of best.map((_, i) => i).filter((i) => best[i] > 0).sort((a, b) => best[b] - best[a] || a - b)) {
+    const n = perSource.get(passages[i].sourceId) ?? 0;
+    if (n >= PER_SOURCE || keep.size >= limit / 2) continue;
+    perSource.set(passages[i].sourceId, n + 1);
+    keep.add(i);
+  }
+  // Strong hits bring the passages on either side: a transcript is cut up by
+  // length, so the reply to a matching question is often the next passage.
+  const add = (i) => {
+    keep.add(i);
+    for (const j of [i + 1, i - 1]) if (keep.size < limit && passages[j]?.sourceId === passages[i].sourceId) keep.add(j);
+  };
+  const at = lists.map(() => 0);
+  for (let moved = true; keep.size < limit && moved;) {
+    moved = false;
+    for (let l = 0; l < lists.length && keep.size < limit; l++) {
+      while (at[l] < lists[l].length && taken.has(lists[l][at[l]])) at[l]++;
+      if (at[l] < lists[l].length) { const i = lists[l][at[l]++]; taken.add(i); add(i); moved = true; }
+    }
+  }
+  return passages.filter((_, i) => keep.has(i));
+}

@@ -3,8 +3,9 @@
 //   1. every answer, contradiction and timeline item is stated in the exhibits it names;
 //   2. the record carries none of the held-out findings;
 //   3. the questions the record cannot answer really are not answered in it;
-//   4. each question's passages, chosen exactly as Nyaya chooses them for
-//      Claude (top 400 by search), include one that states the answer;
+//   4. each question's passages include one that matches the key's words. Loose:
+//      it runs without Claude's search plan, and a keyword match is not proof
+//      the answering page is there. search-test.mjs is the strict check;
 //   5. what each paid step would send, so the cost can be estimated.
 //
 //   node realbench/preflight.mjs --case oneil-0470-17 --record <exhibit folder>
@@ -12,8 +13,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startServer, client, BENCH } from "../tests/helpers/server.js";
-import { search } from "../server/search.js";
-import { extractParts, CX_WHOLE, cxGroups } from "../server/ai.js";
+import { selectPassages } from "../server/search.js";
+import { extractParts } from "../server/ai.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -84,10 +85,10 @@ try {
   }
 
   // 4. Will Claude be shown the answer?
-  console.log(`\n4. Answer among the ${ASK_LIMIT} passages Claude is shown`);
+  console.log(`\n4. A passage matching the key's words among the ${ASK_LIMIT} selected (loose; see search-test.mjs)`);
   let shown = 0;
   for (const q of key.questions.filter((q) => !q.abstain)) {
-    const ctx = P.length <= ASK_LIMIT ? P : search(P, q.question, ASK_LIMIT).map((h) => P.find((p) => p.id === h.passage.id));
+    const ctx = P.length <= ASK_LIMIT ? P : selectPassages({ passages: P, sources: b.sources, queries: [q.question], limit: ASK_LIMIT });
     const ids = new Set(ctx.map((p) => p.id));
     const support = inSrc(q.support);
     const full = support.filter((p) => ids.has(p.id) && q.keywords.every((g) => has(p.text, g)));
@@ -103,11 +104,10 @@ try {
   const chars = (ps) => ps.reduce((n, p) => n + p.text.length + 90, 0);
   let parts = 0, extractChars = 0;
   for (const s of b.sources) { const ps = P.filter((p) => p.sourceId === s.id); if (!ps.length) continue; const pp = extractParts(ps); parts += pp.length; extractChars += chars(ps); }
-  const groups = P.length > CX_WHOLE ? cxGroups(b.sources, P) : [b.sources.map((s) => s.id)];
-  const askChars = key.questions.reduce((n, q) => n + chars(P.length <= ASK_LIMIT ? P : search(P, q.question, ASK_LIMIT).map((h) => h.passage)), 0);
-  const est = { extraction: { calls: parts, inputChars: extractChars }, contradictions: { calls: groups.length }, questions: { calls: key.questions.length, inputChars: askChars } };
+  const askChars = key.questions.reduce((n, q) => n + chars(P.length <= ASK_LIMIT ? P : selectPassages({ passages: P, sources: b.sources, queries: [q.question], limit: ASK_LIMIT })), 0);
+  const est = { extraction: { calls: parts, inputChars: extractChars }, contradictions: { inputChars: extractChars }, questions: { calls: key.questions.length, inputChars: askChars } };
   console.log(`   extraction: ${parts} calls, ${(extractChars / 1e6).toFixed(2)}M characters`);
-  console.log(`   contradiction scan: ${groups.length} calls (each up to ~450 passages)`);
+  console.log(`   contradiction scan: every document read once, ${(extractChars / 1e6).toFixed(2)}M characters, then notes compared`);
   console.log(`   questions: ${key.questions.length} calls, ${(askChars / 1e6).toFixed(2)}M characters`);
   fs.writeFileSync(path.join(here, "results", `preflight-${slug}.json`), JSON.stringify({ at: new Date().toISOString(), passages: P.length, problems, leaks, shown, est }, null, 2));
   console.log(`\n${problems.length ? `${problems.length} problems:\n - ${problems.join("\n - ")}` : "no problems found"}`);

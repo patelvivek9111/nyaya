@@ -47,6 +47,147 @@ also noted where the dispatch log's text is garbled. It missed the 10:35
 "no weapons seen" broadcast, the 10:41 downgrade and the 10:43 shooting,
 because the PDF's text separates those comments from their times.
 
+### Questions step, 22 Dec 2026 (Claude Opus 5.5, all 25 exhibits)
+
+| | Automatic score | After reading every answer |
+|---|---|---|
+| Right and cited | 16/16 | **15/16** |
+| Declined when the record has no answer | 2/2 | 2/2 |
+| Cost | $7.26, 5.6 minutes | |
+
+The same person (Claude) wrote the key and read the answers; no lawyer has.
+
+- **q16 is wrong.** Nyaya said Goldsborough's own statement identifying the
+  officers is not in the record. It is ("I saw their faces. I knew it was
+  them", exhibit 07 p. 19). The scorer passed the answer on the word
+  "windshield".
+- **Cause: passage selection.** That page was not among the 400 passages sent.
+  The pre-flight had said it was, because it accepts any passage matching a
+  loose keyword: its "16 of 16 shown" overstated what Claude would see.
+- **q1 is right but incomplete.** It gives 10:30 to 10:31 and says the exact
+  time is not shown. The log has 10:30:12, on pages that were also not sent.
+- Quotes: all 20 checked are really in the record. No factual sentence lacks a
+  citation. Two sentences show a raw "[citation removed: not verified]".
+- Mean citation precision is 0.63 against the key's short list of expected
+  exhibits; citing another relevant exhibit lowers it.
+
+Contradictions and the timeline were not run in this step.
+
+### Search fix, 22 Dec 2026
+
+On a record over 400 passages, Claude now first writes 6 to 10 searches in the
+documents' likely words and names the likeliest documents (about 1 cent). The
+selection gives each search equal room, counts a document's name, brings the
+passage on either side of a hit, and keeps a few passages of every document.
+Claude is told how much of the record it was shown and must say "not found in
+the passages searched", never "not in the record".
+
+`search-test.mjs` asks 24 new questions (`search.json`) written from randomly
+sampled pages in different words; the exact answering page must be selected.
+
+| | Old search | New search |
+|---|---|---|
+| 12 questions used while tuning | 6 | 10 |
+| 12 held-out questions, run once | 5 | **10** |
+
+Still missed: s5, s13, s20, s24; the old search did find s20 and s24. If the
+planning call fails, selection is about as good as the old search (13 of 24).
+
+Asked again with the fix: q16 is now right (it quotes Goldsborough, and adds
+that Valderrama could not see their faces), q1 gives 10:30:12, and a1 still
+declines. The other 15 answers are from the first run. Because q1 and q16 were
+known failures while fixing, 16/16 after the fix is not an independent score.
+q16's key was tightened so that the wrong answer would now fail.
+
+### Contradiction scan redesign, 22 Dec 2026
+
+The old scan sent a large case group by group. For two of the four known
+conflicts (x1, x4) both sides were never in the same call, so it could not find
+them. A case over 400 passages is now compared in three steps: each document is
+read once and its claims noted; all notes are compared together; each candidate
+is checked against the actual passages. Notes are kept, so a retry or a later
+scan reads only new documents.
+
+Pilot on four exhibits (01, 06, 07, 08), $1.91: 29 main findings and 21 minor.
+
+| Known conflict | Automatic score | Read by hand |
+|---|---|---|
+| x1 Code 3 | missed | not testable: Samayoa's interview (05) was not in the pilot |
+| x2 Sunnydale | missed | found; cited to the interview where the investigator says the CAD has nothing, not to the CAD itself |
+| x3 seeing the officers | missed | found |
+| x4 "pretty sure" on the radio | found, wrongly (it matched an unrelated finding) | partly: the radio silence is listed as minor, without the "pretty sure" statement |
+
+This is not an independent score: the exhibits were chosen because they hold
+known conflicts. After reading the output, x3's keywords were widened and x4's
+tightened, because both had been scored wrongly. x2's were left alone, so the
+scorer still counts it as missed. Known weak spots: one discrepancy (whether
+Talusan saw O'Neil's hands) was listed twice, and some main findings are slight
+(a "gold or tan" against a "gold or dark brown" SUV). After the pilot the limit
+on candidate pairs was raised from a fixed 80 to 60-200 by case size; that
+change has been run only against the fake Claude.
+
+Full scan, 22 Dec 2026, all 26 documents with text: $8.93, on top of the notes
+the pilot had already paid for. It stopped once when the API account ran out of
+credit and continued without reading any document twice. It returned 154
+findings (43 minor), 148 of them not already listed.
+
+**The full scan by itself has only been shown to find one of the four known
+conflicts, x1.** The runner prints 2/4 for the case, but x3 (and x2, by hand)
+come from the pilot's list. Of the pilot's 50 findings, at most 6 were found
+again, and only 3 of the 148 new ones are between the pilot's own documents.
+Which 6 is not stored. x4 is still only the partial, minor item from the pilot,
+although both of its statements are in the notes. The weak step is the
+comparison: one call had 1,393 notes to compare, and it misses pairs that a
+call with 210 notes finds.
+
+What it reports is sound. In 20 randomly chosen new main findings, read against
+their passages by Claude, not by a lawyer, all 20 rest on what the passages
+say. About 16 are worth an attorney's time; the rest are slight (a paper plate
+"red and white" or "red and black"). One quoted phrase in the 148 ("right down
+the block", CX-0a0f314a) could not be found in the text. The main list is long:
+134 items after both runs, unranked, with some repeats between the runs.
+
+### Comparing step rebuilt, 22 Dec 2026
+
+- Claims are compared in overlapping groups of up to 250 related notes
+  (`server/note-groups.js`) instead of all 1,329 usable ones at once. Measured free on the
+  saved notes: of 189 findings from the two runs that have a note on each side,
+  93% have both in one group (53% for random groups of similar size). Both
+  sides of x4 meet. This shows the pairs are put in front of Claude, not that
+  Claude reports them. The group settings were chosen on these same findings.
+- Findings already listed, and pairs already checked, are not paid for again;
+  a repeat run with nothing changed sends nothing. `--rescan` compares again.
+- `--max-usd` is now also enforced inside the scan. If money or Claude runs out
+  while checking, confirmed findings are kept and the rest continues later.
+- Repeats are merged and findings ranked; slight candidates are not checked.
+
+The exact command was rehearsed on a copy of the case with a local stand-in for
+Claude: 16 comparisons, no document re-read, stopped at $4.49 under a $5 limit
+(assumed answer sizes). `again` in the result lists which known findings the new
+comparison reached by itself.
+
+Run once on Claude under a $5 limit: $4.30, nothing read again. The 16 groups
+gave 631 pairs, 550 after joining repeats.
+
+| | Result |
+|---|---|
+| Known conflicts reached without earlier findings | x1, x2 and x3 (3 of 4); the previous full scan had shown only x1 |
+| x4 | paired correctly (Talusan "pretty sure" against Valderrama), but not checked before the limit, so **not reported** |
+| The previous full scan's 148 findings | 91 reached again |
+| The pilot's 50 findings | **only 9 reached again** (4 of its 29 main ones); 12 even when passages up to six apart count |
+| Possible conflicts left unchecked | 342 of the 550; checking them would cost roughly $4 to $5 |
+
+"Reached" means Claude paired the same passages again; those pairs were not
+checked a second time. The runner's own "2/4" is keyword scoring of the whole
+list, including earlier runs, and is not the figure to quote.
+
+So the target set beforehand (the known conflicts and most of the pilot's
+findings) was **not met**. Two limits remain. Almost every group filled its 40
+pairs, so good ones may have been left out. And many of the pilot's
+missed findings are one person contradicting themselves within one interview,
+which these mixed groups rarely bring up; comparing each interview with itself
+is the likely fix, untested.
+
 ### What the real file showed
 
 1. **Large documents failed.** Extraction sent a whole source in one call with
@@ -84,8 +225,9 @@ This loads the record offline (no Claude calls) and checks, for every item in
 the key, that its exhibits state it; that none of the held-out findings are in
 the record; that the two unanswerable questions are not answered anywhere; and
 that, for each question, the passages Nyaya would send Claude include the
-answer. On 21 Dec 2026 all 16 answers were in Claude's passages (worst at rank
-122 of 400). It also caught 10 pages of the scanned Part C that carried
+answer. Its passage check is
+loose and overstated what Claude would see (q16 above); `search-test.mjs` is the
+strict one. It also caught 10 pages of the scanned Part C that carried
 allegation forms and a "Notice of Potential Sustained Allegations" letter.
 They were removed, and the corrected exhibit replaces the old one on resume.
 
@@ -124,10 +266,10 @@ paid run (Opus 5.5, $4 input / $20 output per million tokens):
 | Step | Calls | Estimate | Scores |
 |---|---|---|---|
 | Questions | 18 | about $13 | questions, declining |
-| Contradiction scan | 18 | about $18 | contradictions |
+| Contradiction scan (redesigned; see above) | run | about $10 from the start | contradictions |
 | Extraction, 21 exhibits and the body-camera transcript | 72–80 | about $30 | timeline |
 
-About **$61** in all. Run one step at a time, checking with `--dry-run` first:
+The questions step has been run (it cost $7.26). Run one step at a time, checking with `--dry-run` first:
 
 ```
 node realbench/run.mjs --case oneil-0470-17 --record <exhibits> --media <videos> \
@@ -138,4 +280,4 @@ node realbench/run.mjs --case oneil-0470-17 --record <exhibits> --media <videos>
 
 `--max-usd` counts the case's whole spend, including earlier runs, and stops
 before the next call once it is reached. A call already started finishes, so a
-run can go over by one call (up to about $2 for a scan call).
+run can go over by one call (the whole contradiction scan counts as one, about $10).

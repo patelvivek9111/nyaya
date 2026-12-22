@@ -21,6 +21,7 @@ function Card({ x }) {
     <li className={`cx cx-${x.disposition}`}>
       <div className="cx-top">
         <Pill tone="amber">{label(x.category)}</Pill>
+        {x.rank === "high" && !x.minor && <Pill tone="bad">Key</Pill>}
         {x.minor && <Pill>Minor</Pill>}
         <Pill value={x.disposition} />
         <Byline className="ml-auto" item={x} collection="contradictions" />
@@ -32,6 +33,12 @@ function Card({ x }) {
         <div className="cx-vs" aria-hidden>vs</div>
         <div><Cite id={x.b} /><Quote id={x.b} /></div>
       </div>
+      {x.also?.length > 0 && (
+        <details className="cx-also">
+          <summary>Also found in {x.also.length} other place{x.also.length === 1 ? "" : "s"}</summary>
+          {x.also.map((y) => <p key={`${y.a}|${y.b}`} className="small">{y.description} <Cite id={y.a} /> <Cite id={y.b} /></p>)}
+        </details>
+      )}
       {x.disposition !== "open" && x.rationale && (
         <p className="cx-rationale"><strong>{x.reviewer}</strong> <span className="muted small">· {fmtDate(x.reviewedAt)}</span><br />{x.rationale}</p>
       )}
@@ -64,7 +71,9 @@ export default function Contradictions() {
   // Minor differences that nobody has reviewed yet sit in their own collapsed
   // list; once reviewed they appear with the rest.
   const isMinorOpen = (x) => x.minor && x.disposition === "open";
-  const list = inView.filter((x) => !isMinorOpen(x));
+  // Most important first; the order within a rank stays as found.
+  const RANK = { high: 0, medium: 1, low: 2 };
+  const list = inView.filter((x) => !isMinorOpen(x)).sort((a, b) => (RANK[a.rank] ?? 1) - (RANK[b.rank] ?? 1));
   const minorList = inView.filter(isMinorOpen);
   const scan = (full = false) => run(async () => {
     const r = await tracked.post(`/api/cases/${ctx.c.id}/contradictions/scan`, { full });
@@ -76,12 +85,20 @@ export default function Contradictions() {
     <>
       <PageHead title="Contradictions" sub="Candidate discrepancies between sources, classified carefully: a different vantage point or an unsynchronised clock is not the same as a direct conflict. A reviewer records the disposition.">
         <button className="btn primary" disabled={busy} onClick={() => scan(false)} title="Checks only sources added or changed since the last scan"><ScanSearch />{busy ? "Scanning…" : "Scan for discrepancies"}</button>
-        {ctx.c.cxScan && <button className="btn ghost" disabled={busy} onClick={() => scan(true)} title="Compare every source again, not just new ones">Full rescan</button>}
+        {ctx.c.cxScan && <button className="btn ghost" disabled={busy} onClick={() => scan(true)} title="Compare every source with every other. Work already done on unchanged sources is reused, not paid for again.">Full rescan</button>}
       </PageHead>
       <div className="toolbar">
         <Seg value={f} onChange={setF} options={[["open", "Open", ctx.contradictions.filter((x) => x.disposition === "open" && !x.minor).length], ["reviewed", "Reviewed", ctx.contradictions.filter((x) => x.disposition !== "open").length], ["all", "All", ctx.contradictions.length]]} />
         <span className="ml-auto"><RemovedButton collection="contradictions" /></span>
       </div>
+      {ctx.c.cxScan && (
+        <div className="notice notice-warn" role="note"><p>
+          <strong>This list may not be complete.</strong> {ctx.c.cxScan.mode === "offline"
+            ? "Without Claude, only differing times on the same timeline event are compared."
+            : "The scan can miss real conflicts, so an empty or short list does not mean the sources agree. Read the key statements yourself."}
+          {ctx.c.cxScan.unchecked > 0 && ` ${ctx.c.cxScan.unchecked} possible conflict${ctx.c.cxScan.unchecked === 1 ? " was" : "s were"} found but not checked, and ${ctx.c.cxScan.unchecked === 1 ? "is" : "are"} not listed here. A full rescan checks ${ctx.c.cxScan.unchecked === 1 ? "it" : "them"}.`}
+        </p></div>
+      )}
       <Working tracked={tracked} idleLabel="Comparing sources" />
       {msg && <div className="ok-note">{msg}</div>}
       <ErrorNote error={error} />
