@@ -5,14 +5,14 @@
 // server-side validation is tested too.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { DDA, as } from "./helpers.js";
+import { DDA, as, freePort } from "./helpers.js";
 import http from "node:http";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const PORT = 8890 + Math.floor(Math.random() * 100);
+const PORT = await freePort();
 const BASE = `http://localhost:${PORT}`;
 const requests = [];
 let mock;
@@ -22,6 +22,9 @@ let dataDir;
 
 function reply(task, record) {
   const ids = [...record.matchAll(/<passage id="([^"]+)"/g)].map((m) => m[1]);
+  if (task.startsWith("Note every claim")) return { notes: ids.slice(0, 1).map((id) => ({ topic: "event number", who: "Witness", claim: "The witness describes an event.", passage_id: id })) };
+  if (task.startsWith("These discrepancies were found")) return { findings: [] };
+  if (task.startsWith("Compare all the notes")) return { pairs: [{ a: 1, b: 2, importance: 2, why: "different event" }] };
   if (task.startsWith("Draft the document")) {
     const outline = task.split("<reviewed>")[0];
     const headings = [...outline.matchAll(/^- ([^:\n]+):/gm)].map((m) => m[1]);
@@ -335,7 +338,7 @@ test("scans are read by Claude and recordings transcribed, only when a person as
   assert.equal(audit.filter((e) => e.action === "source.text_added").length, 2);
 });
 
-test("a case too large for one request is scanned for contradictions in parts, covering every source", async () => {
+test("a case too large for one request is noted document by document, compared together, then checked", async () => {
   const c = (await call("POST", "/api/cases", { mode: "prosecution", title: "People v. Large File (fictional)" })).data;
   const fd = new FormData();
   for (const n of [1, 2, 3]) {
@@ -349,10 +352,13 @@ test("a case too large for one request is scanned for contradictions in parts, c
   const before = requests.length;
   const r = await call("POST", `/api/cases/${c.id}/contradictions/scan`, { full: true });
   assert.equal(r.status, 200, JSON.stringify(r.data));
-  const scans = requests.slice(before).filter((q) => q.body.messages?.[0]?.content?.[1]?.text?.startsWith("List the discrepancies"));
-  assert.ok(scans.length >= 2, `checked in ${scans.length} parts`);
-  assert.ok(scans.every((q, i) => q.body.messages[0].content[1].text.includes(`this is part ${i + 1} of ${scans.length}`)));
-  for (const name of ["witness-1.txt", "witness-2.txt", "witness-3.txt"]) {
-    assert.ok(scans.some((q) => q.body.messages[0].content[1].text.includes(`"${name}"`)), `${name} is the focus of a part`);
-  }
+  const asked = (start) => requests.slice(before).filter((q) => q.body.messages?.[0]?.content?.[1]?.text?.startsWith(start)).map((q) => q.body.messages[0].content);
+  const notes = asked("Note every claim");
+  for (const name of ["witness-1.txt", "witness-2.txt", "witness-3.txt"]) assert.ok(notes.some(([rec]) => rec.text.includes(`source="${name}"`)), `${name} was read`);
+  const read = notes.flatMap(([rec]) => [...rec.text.matchAll(/<passage id="([^"]+)"/g)].map((m) => m[1]));
+  assert.equal(read.length, passages.length, "every passage is read exactly once");
+  assert.equal(new Set(read).size, passages.length);
+  const [match] = asked("Compare all the notes");
+  assert.equal((match[0].text.match(/<note /g) ?? []).length, notes.length, "all notes are compared in one request");
+  assert.equal(asked("List the discrepancies").length, 1, "candidates are checked against the passages");
 });

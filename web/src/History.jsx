@@ -28,7 +28,7 @@ const ACTIONS = {
   "assertion.flagged": "Assertion flagged", "assertion.unreviewed": "Assertion reopened", "assertion.restored": "Assertion restored",
   "table.created": "Review table created", "table.updated": "Review table changed", "table.restored": "Review table restored", "table.archived": "Review table archived",
   "table.unarchived": "Review table restored from archive", "table.deleted": "Review table deleted", "table.filled": "Review table filled",
-  "source.ingested": "Source added", "source.original_viewed": "Original file viewed", "source.analyzed": "Facts extracted from source",
+  "source.ingested": "Source added", "source.original_viewed": "Original file viewed", "source.analyzed": "Facts extracted from source", "source.updated": "Source details changed",
   "nyaya.asked": "Question asked", "nyaya.challenge": "Adversarial review run", "contradictions.scanned": "Contradiction scan run",
   "document.created": "Draft created", "document.saved": "Draft saved", "document.restored": "Draft revision restored", "document.exported": "Draft exported",
   "audit.verified": "Audit log integrity checked",

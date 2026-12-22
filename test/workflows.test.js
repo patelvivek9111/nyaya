@@ -7,9 +7,9 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DDA, PARA, SUP, FIRM, OUTSIDER, as } from "./helpers.js";
+import { DDA, PARA, SUP, FIRM, OUTSIDER, as, freePort } from "./helpers.js";
 
-const PORT = 9100 + Math.floor(Math.random() * 100);
+const PORT = await freePort();
 const BASE = `http://localhost:${PORT}`;
 let server;
 let dataDir;

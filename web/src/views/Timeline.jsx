@@ -3,6 +3,8 @@ import { ChartGantt, List, Maximize, Merge, Minus, Plus, Waypoints, X } from "lu
 import { api } from "../api.js";
 import { HistoryButton } from "../History.jsx";
 import { Byline, Cite, ErrorNote, Pill, RemoveControl, RemovedButton, Seg, SourceIcon, StaleNote, label, shortName, useAction, useCase } from "../ui.jsx";
+import { PersonAvatar } from "./PersonPhoto.jsx";
+import { resolve } from "../people.js";
 
 // ---------------------------------------------------------------------------
 // Time parsing. Sources state times loosely ("about 9:30 p.m.", "2114 hours",
@@ -117,7 +119,12 @@ function EventDetail({ e, onClose }) {
       </div>
       <div style={{ margin: "0 0 10px" }}><Byline item={e} collection="events" />
       </div>
-      {(e.location || e.actors?.length > 0) && <p className="muted small">{[e.location, e.actors?.join(", ")].filter(Boolean).join(" · ")}</p>}
+      {e.location && <p className="muted small">{e.location}</p>}
+      {e.actors?.length > 0 && <p className="muted small actor-list">{e.actors.map((a) => {
+        const rec = resolve(ctx.c.people, a, e.id);
+        const shown = rec?.name ?? a;
+        return <span key={a} className="actor"><PersonAvatar name={shown} size={20} />{shown}{rec && rec.name !== a ? <span className="tiny"> (“{a}” in the sources)</span> : ""}</span>;
+      })}</p>}
       <ul className="claims">
         {e.supports.map((s, i) => (
           <li key={i}><Cite id={s.passageId} compact />{s.claimedTime && <span className={`claimed ${differing ? "differs" : ""}`}>“{s.claimedTime}”</span>}</li>

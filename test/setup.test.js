@@ -6,10 +6,10 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { SUP, signIn, as } from "./helpers.js";
+import { SUP, signIn, as, freePort } from "./helpers.js";
 import { hotp, base32Decode, stepAt } from "../server/mfa.js";
 
-const PORT = 9000 + Math.floor(Math.random() * 100);
+const PORT = await freePort();
 const BASE = `http://localhost:${PORT}`;
 const dirs = [];
 let server;

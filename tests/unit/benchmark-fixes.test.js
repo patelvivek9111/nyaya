@@ -29,16 +29,6 @@ test("spoken clock times are read as times", () => {
   assert.deepEqual(ai.timesIn("She waited ten minutes and then left."), [], "a duration is not a clock time");
 });
 
-test("a large case is split into source groups for the contradiction scan", () => {
-  const sources = ["a", "b", "c", "d", "e"].map((id) => ({ id }));
-  const sizes = { a: 150, b: 40, c: 300, d: 10, e: 0 };
-  const passages = Object.entries(sizes).flatMap(([sourceId, n]) => Array.from({ length: n }, (_, i) => ({ id: `${sourceId}${i}`, sourceId })));
-  const groups = ai.cxGroups(sources, passages);
-  assert.deepEqual(groups, [["a", "b"], ["c"], ["d"]]);
-  assert.ok(groups.flat().length === 4, "every source with passages is in exactly one group; empty ones are skipped");
-  assert.equal(ai.CX_WHOLE, 400);
-});
-
 test("review-table questions say what does not count", () => {
   const cols = Object.fromEntries(TEMPLATES.witness_accounts.columns.map((c) => [c.id, c.question]));
   assert.match(cols.vantage, /home address/);

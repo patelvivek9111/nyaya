@@ -10,11 +10,11 @@ import path from "node:path";
 import net from "node:net";
 import http from "node:http";
 import crypto from "node:crypto";
-import { DEMO_PASSWORD } from "./helpers.js";
+import { DEMO_PASSWORD, freePort } from "./helpers.js";
 import { hotp, base32Decode, stepAt } from "../server/mfa.js";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nyaya-sso-"));
-const PORT = 9100 + Math.floor(Math.random() * 300);
+const PORT = await freePort();
 const BASE = `http://localhost:${PORT}`;
 const MARKER = "NYAYA-TEST-MALWARE-MARKER";
 let server;
@@ -203,7 +203,7 @@ test("virus scanning: clean files are stored, infected uploads are refused whole
 // ---- single sign-on ------------------------------------------------------------------
 test("single sign-on: the button is offered; an unknown identity gets no session", async () => {
   const st = (await call("GET", "/api/status")).data;
-  assert.deepEqual(st.sso, { name: "Agency sign-in" });
+  assert.deepEqual(st.sso, { name: "Agency sign-in", start: "/api/auth/sso/start", providers: [{ name: "Agency sign-in", start: "/api/auth/sso/start" }] });
   const r = await ssoLogin({ preferred_username: "stranger@agency.test", amr: ["pwd", "mfa"] });
   assert.equal(r.status, 303);
   assert.equal(r.location, "/?sso_error=no-account");

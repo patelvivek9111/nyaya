@@ -93,6 +93,7 @@ export default function Suppression() {
   if (!r.available) return <section className="panel charges-panel"><h2 className="charges-title"><ShieldQuestion aria-hidden />Suppression issues to check</h2><p className="muted small">{r.reason}</p></section>;
   const raised = r.items.filter((x) => x.raised);
   const quiet = r.items.filter((x) => !x.raised);
+  if (ctx.c.mode === "professional" && !raised.length) return null; // a civil matter
   const open = raised.filter((x) => !x.decision).length;
   return (
     <section className="panel charges-panel">

@@ -86,9 +86,9 @@ function SideFoot({ me, onSignOut, onPassword, onTwoStep, status, theme, toggleT
 
 function Wordmark() {
   return (
-    <a className="wordmark" href="#/" aria-label="Nyaya home">
-      <span className="wordmark-glyph">N</span>
-      <span className="wordmark-text">Nyaya</span>
+    <a className="wordmark" href="#/">
+      <span className="wordmark-glyph" aria-hidden="true">N</span>
+      <span className="wordmark-text">Nyaya</span><span className="sr-only"> home</span>
     </a>
   );
 }
@@ -238,7 +238,7 @@ function HomeShell({ cases, reload, status, foot, admin }) {
           {admin ? <div className="content"><Admin /></div> : <Home cases={cases} reload={reload} status={status} onNew={() => setOpen(true)} />}
         </div>
       </div>
-      {open && <NewCase onClose={() => setOpen(false)} reload={reload} />}
+      {open && <NewCase onClose={() => setOpen(false)} reload={reload} cases={cases} />}
     </div>
   );
 }

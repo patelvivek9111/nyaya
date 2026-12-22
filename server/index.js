@@ -21,6 +21,8 @@ import * as mfa from "./mfa.js";
 import * as compliance from "./compliance.js";
 import * as scan from "./scan.js";
 import * as sso from "./sso.js";
+import * as saml from "./saml.js";
+import * as scim from "./scim.js";
 import https from "node:https";
 import http from "node:http";
 import { bootstrapUsers, ensureTenancy } from "./seed.js";
@@ -35,6 +37,9 @@ import * as law from "./law.js";
 import * as office from "./office.js";
 import * as suppression from "./suppression.js";
 import * as rejected from "./rejected.js";
+import * as photos from "./photos.js";
+import * as peopleRec from "./people.js";
+import { parseRange } from "./range.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
@@ -50,6 +55,11 @@ const PORT = Number(process.env.PORT || 8787);
 }
 
 store.load();
+// A real installation never gets the demo offices: their password is public.
+if (process.env.NYAYA_NO_DEMO === "1" && !store.all("offices").length) {
+  console.error("There is no office yet. Create one with setup (see docs/deployment.md), then start Nyaya again.");
+  process.exit(1);
+}
 if (store.isEmpty() || process.argv.includes("--reseed") || process.argv.includes("--reseed-only")) {
   if (!store.isEmpty()) {
     store.backup(path.join(store.DATA_DIR, "nyaya.backup.db"));
@@ -80,8 +90,6 @@ for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => { store.flush(); 
 
 const app = express();
 app.disable("x-powered-by");
-app.use("/api", compliance.rateLimit);
-app.use(express.json({ limit: "2mb" }));
 // Behind a TLS-terminating proxy, NYAYA_TRUST_PROXY (e.g. "1" or "loopback")
 // lets req.secure and req.ip reflect the proxy's X-Forwarded-* headers.
 if (process.env.NYAYA_TRUST_PROXY) app.set("trust proxy", /^\d+$/.test(process.env.NYAYA_TRUST_PROXY) ? Number(process.env.NYAYA_TRUST_PROXY) : process.env.NYAYA_TRUST_PROXY);
@@ -107,9 +115,13 @@ app.use((req, res, next) => {
   next();
 });
 app.use(auth.sessionMiddleware);
+// After the session is known, so signed-in people are limited one by one.
+app.use("/api", compliance.rateLimit);
+// Bodies are read only after the limit, so a flood is refused before any work.
+app.use(express.json({ limit: "2mb" }));
 app.use("/api", auth.csrfGuard);
 // Everything under /api needs a signed-in user, except status and sign-in.
-const OPEN = new Set(["/status", "/auth/login", "/auth/mfa", "/auth/demo", "/auth/sso/start", "/auth/sso/callback"]);
+const OPEN = new Set(["/status", "/auth/login", "/auth/mfa", "/auth/demo", "/auth/sso/start", "/auth/sso/callback", "/auth/saml/start", "/auth/saml/acs", "/auth/saml/metadata"]);
 app.use("/api", (req, res, next) => {
   if (OPEN.has(req.path) || req.user) return next();
   res.status(401).json({ error: "Sign in first." });
@@ -122,8 +134,11 @@ app.use("/api", (req, res, next) => {
   if (!gate || GATE_OPEN.has(req.path)) return next();
   res.status(403).json({ error: gate === "password" ? "Choose your own password first." : "Set up two-step sign-in first.", gate });
 });
-const MAX_FILE = 50 * 1024 * 1024;
-const MAX_REQUEST = 200 * 1024 * 1024;
+// Per-file upload limit. Body-camera and surveillance video often runs past
+// 50 MB; NYAYA_MAX_FILE_MB raises it (files are held in memory while scanned).
+const MAX_FILE_MB = Math.max(1, Number(process.env.NYAYA_MAX_FILE_MB) || 50);
+const MAX_FILE = MAX_FILE_MB * 1024 * 1024;
+const MAX_REQUEST = Math.max(200, MAX_FILE_MB * 2) * 1024 * 1024;
 const parseUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE, files: 50 } });
 // Every uploaded file is scanned for viruses before any handler sees it
 // (server/scan.js). A threat refuses the whole upload; so does a scanner that
@@ -154,7 +169,7 @@ const upload = {
   single: (...a) => [parseUpload.single(...a), scanUploads],
 };
 // A request over MAX_REQUEST is refused before any of it is read.
-const sizeGuard = (req, res, next) => (Number(req.get("content-length")) > MAX_REQUEST ? res.status(413).json({ error: "Upload too large (200 MB per request)." }) : next());
+const sizeGuard = (req, res, next) => (Number(req.get("content-length")) > MAX_REQUEST ? res.status(413).json({ error: `Upload too large (${MAX_REQUEST / 1048576} MB per request).` }) : next());
 const readUpload = (f) => f.buffer ?? fs.readFileSync(f.path);
 const discardUploads = () => {};
 
@@ -298,8 +313,8 @@ function metered(caseId, feature, who, fn, spend = null) {
 const SIGNIN_NOTICE = process.env.NYAYA_SIGNIN_NOTICE || "This is a restricted system for authorized users only. All activity is monitored, recorded and subject to audit. Unauthorized access, use or disclosure of information in this system is prohibited and may result in criminal, civil or administrative penalties. By signing in, you acknowledge and consent to these conditions.";
 // Before sign-in only the notice is shown; configuration details need a session.
 app.get("/api/status", (req, res) => res.json(req.user
-  ? { ai: { ...ai.aiStatus(), only: process.env.NYAYA_CLAUDE_FEATURES || null }, aiFor: ai.aiFor(), transcription: transcribeStatus(), version: "0.1.0", notice: SIGNIN_NOTICE, idleMinutes: auth.IDLE_MS / 60e3, sso: sso.config() ? { name: sso.config().name } : null }
-  : { notice: SIGNIN_NOTICE, ai: { mode: "offline" }, sso: sso.config() ? { name: sso.config().name } : null }));
+  ? { ai: { ...ai.aiStatus(), only: process.env.NYAYA_CLAUDE_FEATURES || null }, aiFor: ai.aiFor(), transcription: transcribeStatus(), version: "0.1.0", notice: SIGNIN_NOTICE, idleMinutes: auth.IDLE_MS / 60e3, sso: ssoButtons() }
+  : { notice: SIGNIN_NOTICE, ai: { mode: "offline" }, sso: ssoButtons() }));
 
 app.get("/api/cases", (req, res) => {
   res.json(
@@ -404,6 +419,176 @@ app.put("/api/cases/:id/board", wrap((req, res) => {
   store.update("cases", c.id, { board: clean });
   if (Object.values(changes).some((x) => x.length)) store.audit(c.id, actor(req), "board.updated", c.id, Object.fromEntries(Object.entries(changes).filter(([, v]) => v.length)));
   res.json(clean);
+}));
+
+// Photos on person cards. Rules are in photos.js: always cut by the server
+// from an image or video in this case, labelled with its kind, never matched
+// automatically, identifications and minors approved by an attorney, earlier
+// photos kept as history, stored encrypted, and every step audited.
+const photoAudit = (ph) => ({ person: ph.person, photo: ph.id, kind: ph.kind, source: ph.sourceName, sourceId: ph.sourceId, frameAt: ph.frameAt, crop: ph.crop, checked: ph.checked, minor: ph.minor || undefined, sensitive: ph.sensitive || undefined, reason: ph.reason || undefined, sha256: ph.sha256 });
+
+// Archives the photos a new current photo replaces (or a new pending one, for
+// pending photos) and returns the updated list.
+function archiveFor(list, ph, who, why, filter) {
+  const now = new Date().toISOString();
+  return list.map((p) => (p.id !== ph.id && p.person === ph.person && filter(p) ? { ...p, archivedAt: now, archivedBy: who.name, archivedWhy: why } : p));
+}
+
+app.post("/api/cases/:id/photos", wrap(async (req, res) => {
+  const c = need("cases", req.params.id);
+  const source = store.get("sources", String(req.body?.sourceId ?? ""));
+  const events = live("events", c.id);
+  const people = photos.peopleInCase(events, live("assertions", c.id));
+  for (const p of peopleRec.liveRecords(c.people)) people.add(p.name);
+  const rec = photos.checkPhotoRequest(req.body, { source, caseId: c.id, people });
+  // A person whose record shows they are a minor always gets minor handling.
+  if (peopleRec.isMinor(peopleRec.recordFor(c.people, rec.person), events)) Object.assign(rec, { minor: true, sensitive: true });
+  const { jpeg, checked } = await photos.makePhoto({ original: readOriginal(source.storedAs), rec, ext: path.extname(source.name).toLowerCase(), browserFrame: req.body?.frame });
+  const file = `photo-${crypto.randomBytes(12).toString("hex")}.jpg`;
+  store.writeFile(file, jpeg);
+  const who = actor(req);
+  const now = new Date().toISOString();
+  const approval = photos.needsApproval(rec);
+  const lawyer = auth.isLawyer(req.user);
+  const photo = {
+    ...rec, file, checked, bytes: jpeg.length, sha256: crypto.createHash("sha256").update(jpeg).digest("hex"), by: who.name, at: now,
+    status: approval && !lawyer ? "pending" : "approved",
+    ...(approval && lawyer ? { approvedBy: who.name, approvedAt: now } : {}),
+  };
+  // Re-read: the case may have changed while the photo was being made.
+  const list = store.get("cases", c.id).photos ?? [];
+  const replaced = list.filter((p) => p.person === photo.person && (photo.status === "approved" ? isActive(p) : photos.isPending(p)));
+  const next = [...archiveFor(list, photo, who, "replaced", (p) => replaced.includes(p)), photo];
+  store.update("cases", c.id, { photos: next });
+  store.audit(c.id, who, photo.status === "pending" ? "person_photo.submitted" : replaced.length ? "person_photo.replaced" : "person_photo.added", c.id, {
+    ...photoAudit(photo), ...(approval && lawyer ? { approvedBy: who.name } : {}),
+    ...(replaced.length ? { replaced: replaced.map((p) => ({ photo: p.id, kind: p.kind, source: p.sourceName, by: p.by, sha256: p.sha256 })) } : {}),
+  });
+  res.json(photo);
+}));
+const isActive = (p) => photos.isCurrent(p) || photos.isPending(p);
+
+function findPhoto(c, id) {
+  const ph = (c.photos ?? []).find((p) => p.id === id);
+  if (!ph) throw Object.assign(new Error("Not found"), { status: 404 });
+  return ph;
+}
+
+// An attorney approves or turns down a photo that needs approval (an
+// identification on an unidentified card, or a photo of a minor).
+app.post("/api/cases/:id/photos/:photoId/:decision(approve|reject)", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  const ph = findPhoto(c, req.params.photoId);
+  if (!photos.isPending(ph)) throw conflict("This photo is not waiting for approval.");
+  if (!auth.isLawyer(req.user)) throw Object.assign(new Error("Only an attorney can approve or turn down this photo."), { status: 403 });
+  const who = actor(req);
+  const now = new Date().toISOString();
+  const note = String(req.body?.note ?? "").trim().slice(0, 500);
+  let list = c.photos;
+  if (req.params.decision === "approve") {
+    const updated = { ...ph, status: "approved", approvedBy: who.name, approvedAt: now, approvalNote: note || undefined };
+    list = archiveFor(list, updated, who, "replaced", photos.isCurrent).map((p) => (p.id === ph.id ? updated : p));
+    store.update("cases", c.id, { photos: list });
+    store.audit(c.id, who, "person_photo.approved", c.id, { ...photoAudit(ph), submittedBy: ph.by, note: note || undefined });
+    return res.json(updated);
+  }
+  if (note.length < 5) throw bad("Say why the photo is turned down.");
+  list = list.map((p) => (p.id === ph.id ? { ...p, archivedAt: now, archivedBy: who.name, archivedWhy: "rejected", archivedNote: note } : p));
+  store.update("cases", c.id, { photos: list });
+  store.audit(c.id, who, "person_photo.rejected", c.id, { ...photoAudit(ph), submittedBy: ph.by, note });
+  res.json(list.find((p) => p.id === ph.id));
+}));
+
+app.get("/api/cases/:id/photos/:photoId", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  const ph = findPhoto(c, req.params.photoId);
+  if (!store.fileExists(ph.file)) throw Object.assign(new Error("Not found"), { status: 404 });
+  res.set({ "Content-Security-Policy": SANDBOX, "Cache-Control": "private, no-store" }).type("image/jpeg").send(store.readFile(ph.file));
+}));
+
+// Taking a photo off a card keeps it in the card's history.
+app.delete("/api/cases/:id/photos/:photoId", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  const ph = findPhoto(c, req.params.photoId);
+  if (ph.archivedAt) throw conflict("This photo is already off the card.");
+  const who = actor(req);
+  store.update("cases", c.id, { photos: c.photos.map((p) => (p.id === ph.id ? { ...p, archivedAt: new Date().toISOString(), archivedBy: who.name, archivedWhy: "removed" } : p)) });
+  store.audit(c.id, who, "person_photo.removed", c.id, { ...photoAudit(ph), addedBy: ph.by });
+  res.json({ ok: true });
+}));
+
+// People records: which names are the same person, their role and date of
+// birth. Rules are in people.js. Identifications of unidentified people are
+// per event and need an attorney's approval.
+function namesInCase(c) {
+  const names = photos.peopleInCase(live("events", c.id), live("assertions", c.id));
+  for (const s of store.all("sources", { caseId: c.id })) if (s.custodian) names.add(s.custodian);
+  return names;
+}
+const findRecord = (c, pid) => {
+  const r = (c.people ?? []).find((p) => p.id === pid && !p.archivedAt);
+  if (!r) throw Object.assign(new Error("Not found"), { status: 404 });
+  return r;
+};
+const saveRecord = (c, rec) => store.update("cases", c.id, { people: (c.people ?? []).map((p) => (p.id === rec.id ? rec : p)) });
+
+app.post("/api/cases/:id/people", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  const who = actor(req);
+  const rec = peopleRec.newRecord(req.body, { people: c.people, names: namesInCase(c), who });
+  store.update("cases", c.id, { people: [...(c.people ?? []), rec] });
+  store.audit(c.id, who, "person.created", c.id, { person: rec.id, name: rec.name, role: rec.role, dob: rec.dob ? "set" : undefined, aliases: rec.aliases });
+  res.json(rec);
+}));
+
+app.patch("/api/cases/:id/people/:pid", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  const rec = findRecord(c, req.params.pid);
+  const patch = peopleRec.patchRecord(rec, req.body, { people: c.people, names: namesInCase(c) });
+  const before = Object.fromEntries(Object.keys(patch).map((k) => [k, k === "dob" ? (rec.dob ? "set" : null) : rec[k]]));
+  const next = { ...rec, ...patch, updatedBy: actor(req).name, updatedAt: new Date().toISOString() };
+  saveRecord(c, next);
+  // Dates of birth are personal data: the log says it changed, not what to.
+  store.audit(c.id, actor(req), "person.updated", c.id, { person: rec.id, name: next.name, before, after: Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, k === "dob" ? (v ? "set" : null) : v])) });
+  res.json(next);
+}));
+
+app.delete("/api/cases/:id/people/:pid", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  const rec = findRecord(c, req.params.pid);
+  saveRecord(c, { ...rec, archivedAt: new Date().toISOString(), archivedBy: actor(req).name });
+  store.audit(c.id, actor(req), "person.removed", c.id, { person: rec.id, name: rec.name, aliases: rec.aliases, identifications: (rec.identifications ?? []).filter((i) => !i.archivedAt).length });
+  res.json({ ok: true });
+}));
+
+app.post("/api/cases/:id/people/:pid/identifications", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  const rec = findRecord(c, req.params.pid);
+  const who = actor(req);
+  const idn = peopleRec.newIdentification(rec, req.body, { events: live("events", c.id), people: c.people, who, lawyer: auth.isLawyer(req.user) });
+  saveRecord(c, { ...rec, identifications: [...(rec.identifications ?? []), idn] });
+  store.audit(c.id, who, idn.status === "approved" ? "person.identified" : "person.identification_submitted", c.id, { person: rec.id, name: rec.name, label: idn.label, events: idn.eventIds, reason: idn.reason, approvedBy: idn.approvedBy });
+  res.json(idn);
+}));
+
+app.post("/api/cases/:id/people/:pid/identifications/:iid/:decision(approve|reject|withdraw)", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  const rec = findRecord(c, req.params.pid);
+  const idn = (rec.identifications ?? []).find((i) => i.id === req.params.iid && !i.archivedAt);
+  if (!idn) throw Object.assign(new Error("Not found"), { status: 404 });
+  const who = actor(req);
+  const now = new Date().toISOString();
+  const note = String(req.body?.note ?? "").trim().slice(0, 500);
+  const d = req.params.decision;
+  if (d !== "withdraw" && idn.status !== "pending") throw conflict("This identification is not waiting for approval.");
+  if (d !== "withdraw" && !auth.isLawyer(req.user)) throw Object.assign(new Error("Only an attorney can approve or turn down an identification."), { status: 403 });
+  if (d !== "approve" && note.length < 5) throw bad(d === "reject" ? "Say why the identification is turned down." : "Say why the identification is withdrawn.");
+  const next = d === "approve"
+    ? { ...idn, status: "approved", approvedBy: who.name, approvedAt: now, approvalNote: note || undefined }
+    : { ...idn, ...(d === "reject" ? { status: "rejected" } : {}), archivedAt: now, archivedBy: who.name, archivedWhy: d === "reject" ? "rejected" : "withdrawn", archivedNote: note };
+  saveRecord(c, { ...rec, identifications: rec.identifications.map((i) => (i.id === idn.id ? next : i)) });
+  store.audit(c.id, who, { approve: "person.identified", reject: "person.identification_rejected", withdraw: "person.identification_withdrawn" }[d], c.id, { person: rec.id, name: rec.name, label: idn.label, events: idn.eventIds, submittedBy: idn.by, note: note || undefined });
+  res.json(next);
 }));
 
 // One item's history, oldest first, like `git log` for a single file: how it
@@ -653,6 +838,15 @@ const secureCookie = (req) => req.secure || process.env.NYAYA_SECURE_COOKIES ===
 // Fixed messages only: nothing from the provider is reflected into the page.
 const ssoFail = (res, reason) => res.redirect(303, `/?sso_error=${encodeURIComponent(reason)}`);
 
+// The single sign-on buttons on the sign-in page (OpenID Connect, SAML or both).
+function ssoButtons() {
+  const list = [
+    sso.config() && { name: sso.config().name, start: "/api/auth/sso/start" },
+    saml.config() && { name: saml.config().name, start: "/api/auth/saml/start" },
+  ].filter(Boolean);
+  return list.length ? { name: list[0].name, start: list[0].start, providers: list } : null;
+}
+
 app.get("/api/auth/sso/start", wrap(async (req, res) => {
   const c = sso.config();
   if (!c) return res.status(404).json({ error: "Single sign-on is not set up." });
@@ -689,34 +883,87 @@ app.get("/api/auth/sso/callback", wrap(async (req, res) => {
     store.audit("office:unknown", { name: who, role: "sign-in" }, "auth.failed", "unknown", { reason: `single sign-on: ${m.error}` });
     return ssoFail(res, m.error);
   }
+  completeSso(req, res, { match: m, who, mfa: result.mfa, via: "single sign-on" });
+}));
+
+// The last steps of a single sign-on (OpenID Connect or SAML), the same for
+// both: refuse disabled or locked accounts, link the provider's subject the
+// first time, and ask for Nyaya's own two-step code if the provider did not
+// do multi-factor.
+function completeSso(req, res, { match: m, who, mfa: providerMfa, via, method = "sso" }) {
   const u = m.user;
   const scope = `office:${u.officeId}`;
   if (!u.active) {
-    store.audit(scope, { name: u.name, role: u.role }, "auth.failed", u.id, { reason: "single sign-on: account disabled" });
+    store.audit(scope, { name: u.name, role: u.role }, "auth.failed", u.id, { reason: `${via}: account disabled` });
     return ssoFail(res, "no-account");
   }
   if (auth.isLocked(u)) {
-    store.audit(scope, { name: u.name, role: u.role }, "auth.failed", u.id, { reason: "single sign-on: account locked" });
+    store.audit(scope, { name: u.name, role: u.role }, "auth.failed", u.id, { reason: `${via}: account locked` });
     return ssoFail(res, "locked");
   }
   if (m.link) {
     store.update("users", u.id, { ssoSubject: m.subject });
-    store.audit(scope, { name: u.name, role: u.role }, "auth.sso_linked", u.id, { identity: who });
+    store.audit(scope, { name: u.name, role: u.role }, "auth.sso_linked", u.id, { identity: who, via });
   }
-  if (result.mfa) {
+  if (providerMfa) {
     auth.finishLogin(u, "identity provider");
-    auth.startSession(res, u, req, { method: "sso", twoStep: "provider" });
+    auth.startSession(res, u, req, { method, twoStep: "provider" });
     return res.redirect(303, "/");
   }
   // The provider did not do multi-factor: Nyaya's own code, if set up.
   if (u.mfaEnabled) {
-    store.audit(scope, { name: u.name, role: u.role }, "auth.password_ok", u.id, { via: "single sign-on", next: "two-step code" });
+    store.audit(scope, { name: u.name, role: u.role }, "auth.password_ok", u.id, { via, next: "two-step code" });
     res.cookie(SSO_MFA_COOKIE, mfa.issueTicket(u.id), { httpOnly: true, sameSite: "strict", secure: secureCookie(req), path: "/api/auth/mfa", maxAge: 5 * 60e3 });
     return res.redirect(303, "/?sso=code");
   }
   auth.finishLogin(u, null);
-  auth.startSession(res, u, req, { method: "sso" });
+  auth.startSession(res, u, req, { method });
   res.redirect(303, "/");
+}
+
+// SAML 2.0 sign-in (saml.js). The provider posts its answer to /acs from its
+// own site, so that one route takes a form post without Nyaya's request
+// header; the signed answer and the browser cookie are what is checked.
+const SAML_COOKIE = "nyaya_saml";
+const samlAcs = (req) => saml.config().acsUrl ?? `${req.protocol}://${req.get("host")}/api/auth/saml/acs`;
+
+app.get("/api/auth/saml/start", wrap(async (req, res) => {
+  if (!saml.config()) return res.status(404).json({ error: "SAML sign-in is not set up." });
+  let r;
+  try { r = await saml.begin(samlAcs(req)); } catch (err) { console.error("SAML start failed:", err.message); return ssoFail(res, "unavailable"); }
+  // SameSite=None (with Secure) so the cookie comes back on the provider's
+  // cross-site form post; on plain http (local trials) Lax is the best there is.
+  const secure = secureCookie(req);
+  res.cookie(SAML_COOKIE, r.browser, { httpOnly: true, sameSite: secure ? "none" : "lax", secure, path: "/api/auth/saml", maxAge: 10 * 60e3 });
+  res.redirect(302, r.url);
+}));
+
+app.post("/api/auth/saml/acs", express.urlencoded({ extended: false, limit: "512kb" }), wrap(async (req, res) => {
+  const c = saml.config();
+  if (!c) return res.status(404).json({ error: "SAML sign-in is not set up." });
+  const browser = auth.parseCookies(req.get("cookie"))[SAML_COOKIE];
+  res.clearCookie(SAML_COOKIE, { path: "/api/auth/saml" });
+  const sys = { name: "SAML sign-in", role: "sign-in" };
+  let result;
+  try {
+    result = await saml.finish({ samlResponse: req.body?.SAMLResponse, acsUrl: samlAcs(req), browser });
+  } catch (err) {
+    store.audit("office:unknown", sys, "auth.failed", "unknown", { reason: `SAML: ${err.message}`.slice(0, 300) });
+    return ssoFail(res, "failed");
+  }
+  const candidates = store.all("users").filter((u) => !c.office || u.officeId === c.office);
+  const m = saml.matchUser(result, candidates);
+  if (m.error) {
+    store.audit("office:unknown", { name: result.who, role: "sign-in" }, "auth.failed", "unknown", { reason: `SAML: ${m.error}` });
+    return ssoFail(res, m.error);
+  }
+  completeSso(req, res, { match: m, who: result.who, mfa: result.mfa, via: "SAML sign-in" });
+}));
+
+// Nyaya's SAML metadata, for the agency to load into its identity provider.
+app.get("/api/auth/saml/metadata", wrap((req, res) => {
+  if (!saml.config()) return res.status(404).json({ error: "SAML sign-in is not set up." });
+  res.type("application/samlmetadata+xml").send(saml.metadata(samlAcs(req)));
 }));
 
 app.get("/api/auth/me", wrap((req, res) => res.json(auth.publicUser(req.user, req.authSession))));
@@ -744,7 +991,7 @@ app.post("/api/auth/password", wrap((req, res) => {
 // ---------------------------------------------------------------------------
 // Office administration
 
-const userRow = (u) => ({ id: u.id, username: u.username, name: u.name, role: u.role, admin: !!u.admin, active: u.active, mustChangePassword: !!u.mustChangePassword, mfaEnabled: !!u.mfaEnabled, ssoId: u.ssoId ?? null, ssoLinked: !!u.ssoSubject, lastLoginAt: u.lastLoginAt ?? null, locked: !!(u.lockedUntil && Date.now() < u.lockedUntil), createdAt: u.createdAt, lawyer: auth.isLawyer(u), licenses: u.licenses ?? [] });
+const userRow = (u) => ({ id: u.id, username: u.username, name: u.name, role: u.role, admin: !!u.admin, active: u.active, mustChangePassword: !!u.mustChangePassword, mfaEnabled: !!u.mfaEnabled, ssoId: u.ssoId ?? null, ssoLinked: !!u.ssoSubject, lastLoginAt: u.lastLoginAt ?? null, locked: !!(u.lockedUntil && Date.now() < u.lockedUntil), createdAt: u.createdAt, lawyer: auth.isLawyer(u), licenses: u.licenses ?? [], email: u.email ?? null, scimManaged: !!(u.scim?.managed && !u.scim?.deletedAt), noPassword: !u.passwordHash });
 
 // Names and roles of the office's active users, for choosing case members.
 app.get("/api/office/users", wrap((req, res) => {
@@ -785,6 +1032,16 @@ app.post("/api/admin/users", wrap((req, res) => {
 app.patch("/api/admin/users/:id", wrap((req, res) => {
   requireAdmin(req);
   const u = need("users", req.params.id);
+  // Accounts the identity provider manages (SCIM): who they are comes from
+  // the provider, so it is changed there. Administrators can still switch an
+  // account off at once, and still decide admin rights and case access.
+  if (u.scim?.managed && !u.scim?.deletedAt) {
+    const changes = (k, cur) => req.body[k] != null && String(req.body[k]).trim() !== String(cur ?? "").trim();
+    const locked = [["name", u.name], ["role", u.role]].filter(([k, cur]) => changes(k, cur)).map(([k]) => k);
+    if (req.body.ssoId !== undefined && (req.body.ssoId || null) !== (u.ssoId ?? null)) locked.push("single sign-on identity");
+    if (req.body.active === true && !u.active) locked.push("switching it back on");
+    if (locked.length) throw bad(`This account is managed by the identity provider (SCIM). Change ${locked.join(", ")} there.`);
+  }
   const patch = {};
   for (const k of ["name", "role"]) if (req.body[k] != null) patch[k] = String(req.body[k]).trim().slice(0, 80) || u[k];
   if (req.body.admin != null) patch.admin = !!req.body.admin;
@@ -883,6 +1140,34 @@ app.post("/api/admin/demo/remove", wrap((req, res) => {
   res.json(counts);
 }));
 
+// Automatic accounts (SCIM): the office's token, shown once, kept as a hash.
+const scimInfo = (req, o) => {
+  const t = o.settings?.scim;
+  return { on: !!t?.tokenHash, url: `${req.protocol}://${req.get("host")}/scim/v2`, prefix: t?.prefix ?? null, createdAt: t?.createdAt ?? null, createdBy: t?.createdBy ?? null, lastUsedAt: t?.lastUsedAt ?? null, managed: store.all("users", { officeId: o.id }).filter((u) => u.scim?.managed && !u.scim?.deletedAt).length };
+};
+app.get("/api/admin/scim", wrap((req, res) => {
+  requireAdmin(req);
+  res.json(scimInfo(req, need("offices", req.user.officeId)));
+}));
+app.post("/api/admin/scim/token", wrap((req, res) => {
+  requireAdmin(req);
+  const o = need("offices", req.user.officeId);
+  const token = scim.newToken();
+  const replaced = !!o.settings?.scim?.tokenHash;
+  store.update("offices", o.id, { settings: { ...o.settings, scim: { tokenHash: scim.hashToken(token), prefix: token.slice(0, 15), createdAt: new Date().toISOString(), createdBy: req.user.name, lastUsedAt: null } } });
+  store.audit(officeLog(), actor(req), replaced ? "scim.token_replaced" : "scim.token_created", o.id, { prefix: token.slice(0, 15) });
+  res.json({ token, ...scimInfo(req, store.get("offices", o.id)) });
+}));
+app.delete("/api/admin/scim/token", wrap((req, res) => {
+  requireAdmin(req);
+  const o = need("offices", req.user.officeId);
+  if (!o.settings?.scim?.tokenHash) throw bad("Automatic accounts are already off.");
+  const prefix = o.settings.scim.prefix;
+  store.update("offices", o.id, { settings: { ...o.settings, scim: null } });
+  store.audit(officeLog(), actor(req), "scim.token_removed", o.id, { prefix });
+  res.json(scimInfo(req, store.get("offices", o.id)));
+}));
+
 app.patch("/api/admin/office", wrap((req, res) => {
   requireAdmin(req);
   const o = need("offices", req.user.officeId);
@@ -890,8 +1175,9 @@ app.patch("/api/admin/office", wrap((req, res) => {
   const s = { ...o.settings, retention: { ...o.settings?.retention } };
   if (req.body.requireDraftApproval != null) s.requireDraftApproval = !!req.body.requireDraftApproval;
   if (req.body.outsideServices != null) s.outsideServices = !!req.body.outsideServices;
+  if (req.body.photosHiddenByDefault != null) s.photosHiddenByDefault = !!req.body.photosHiddenByDefault;
   if (req.body.ssoOnly != null) {
-    if (req.body.ssoOnly && !sso.config()) throw bad("Single sign-on is not set up on this server (NYAYA_OIDC_ISSUER and NYAYA_OIDC_CLIENT_ID).");
+    if (req.body.ssoOnly && !sso.config() && !saml.config()) throw bad("Single sign-on is not set up on this server (OpenID Connect: NYAYA_OIDC_ISSUER and NYAYA_OIDC_CLIENT_ID; SAML: NYAYA_SAML_ENTRY_POINT, NYAYA_SAML_IDP_ISSUER and NYAYA_SAML_IDP_CERT).");
     s.ssoOnly = !!req.body.ssoOnly;
   }
   if (req.body.requireMfa != null) {
@@ -1022,7 +1308,8 @@ app.post("/api/admin/retention/:id/dispose", wrap((req, res) => {
   const stillUsed = new Set(store.all("sources").filter((s) => s.caseId !== c.id).map((s) => s.storedAs));
   for (const col of CASE_CONTENT) store.remove(col, (r) => r.caseId === c.id);
   for (const f of files) if (!stillUsed.has(f)) store.removeFile(f);
-  store.update("cases", c.id, { disposed: true, disposedAt: new Date().toISOString(), disposedBy: req.user.name, board: null, expected: [], deadlines: [] });
+  for (const ph of c.photos ?? []) store.removeFile(ph.file);
+  store.update("cases", c.id, { disposed: true, disposedAt: new Date().toISOString(), disposedBy: req.user.name, board: null, photos: [], people: [], expected: [], deadlines: [] });
   store.audit(c.id, actor(req), "case.disposed", c.id, { retentionYears: years, closedAt: c.closedAt, counts, manifest, reason: String(req.body.reason ?? "").slice(0, 500) });
   res.json(retentionRow(c, years));
 }));
@@ -1060,7 +1347,7 @@ app.get("/api/items/:id/history", wrap((req, res) => {
   if (!h) throw bad("This kind of item has no change history.");
   const item = need(h.col, req.params.id);
   let entries = store.all("audit", { target: item.id });
-  if (h.col === "cases") entries = entries.filter((e) => /^(case|board)\./.test(e.action));
+  if (h.col === "cases") entries = entries.filter((e) => /^(case|board|person_photo|person)\./.test(e.action));
   res.json({
     kind: h.kind,
     current: Object.fromEntries(h.fields.map((f) => [f, item[f]])),
@@ -1107,10 +1394,50 @@ app.post("/api/cases/:id/sources", sizeGuard, upload.array("files"), wrap(async 
   res.json(out);
 }));
 
+// Correct what a document is, or who produced it. The file itself and its
+// fingerprint never change here.
+const SOURCE_KINDS = ["police_report", "witness_statement", "transcript", "evidence_log", "dispatch_record", "media", "email", "deposition", "business_record", "contract", "pleading", "other"];
+app.patch("/api/sources/:id", wrap((req, res) => {
+  const s = need("sources", req.params.id);
+  const patch = {};
+  if (req.body?.kind != null) {
+    if (!SOURCE_KINDS.includes(req.body.kind)) throw bad("Unknown source type.");
+    patch.kind = req.body.kind;
+  }
+  if (req.body?.custodian != null) patch.custodian = String(req.body.custodian).trim().slice(0, 200);
+  const changed = Object.keys(patch).filter((k) => (s[k] ?? "") !== patch[k]);
+  if (!changed.length) return res.json(s);
+  const before = Object.fromEntries(changed.map((k) => [k, s[k] ?? ""]));
+  store.update("sources", s.id, patch);
+  store.audit(s.caseId, actor(req), "source.updated", s.id, { before, after: Object.fromEntries(changed.map((k) => [k, patch[k]])) });
+  res.json(s);
+}));
+
+// Originals are decrypted in memory. A video player asks for one in many
+// small pieces (HTTP Range), so the last few decrypted files are kept for a
+// minute rather than decrypting the whole file for every piece.
+const originalCache = new Map();
+function readOriginal(name) {
+  const now = Date.now();
+  for (const [k, v] of originalCache) if (now - v.at > 60_000) originalCache.delete(k);
+  const hit = originalCache.get(name);
+  if (hit) { hit.at = now; return hit.buf; }
+  const buf = store.readFile(name);
+  originalCache.set(name, { buf, at: now });
+  while (originalCache.size > 3) originalCache.delete(originalCache.keys().next().value);
+  return buf;
+}
+
 app.get("/api/sources/:id/original", wrap((req, res) => {
   const s = need("sources", req.params.id);
-  store.audit(s.caseId, actor(req), "source.original_viewed", s.id, { name: s.name });
-  res.set("Content-Security-Policy", SANDBOX).attachment(s.name).type(path.extname(s.name) || "application/octet-stream").send(store.readFile(s.storedAs));
+  const buf = readOriginal(s.storedAs);
+  const range = parseRange(req.headers.range, buf.length);
+  // One audit entry per viewing, not one per piece a video player asks for.
+  if (!range || range === "unsatisfiable" || range.start === 0) store.audit(s.caseId, actor(req), "source.original_viewed", s.id, { name: s.name });
+  res.set({ "Content-Security-Policy": SANDBOX, "Accept-Ranges": "bytes" }).attachment(s.name).type(path.extname(s.name) || "application/octet-stream");
+  if (range === "unsatisfiable") return res.status(416).set("Content-Range", `bytes */${buf.length}`).end();
+  if (!range) return res.send(buf);
+  res.status(206).set("Content-Range", `bytes ${range.start}-${range.end}/${buf.length}`).send(buf.subarray(range.start, range.end + 1));
 }));
 
 // Getting text for scans, photos and recordings. Each sends the original to
@@ -1154,13 +1481,18 @@ app.post("/api/sources/:id/transcript", upload.single("file"), wrap(async (req, 
   res.json(s);
 }));
 
-app.post("/api/sources/:id/analyze", wrap(async (req, res) => {
-  const s = need("sources", req.params.id);
-  if (s.status !== "processed") throw bad(`Source is "${s.status}" and has no indexed text to analyse.`);
-  const c = need("cases", s.caseId);
+// Extract assertion and event candidates from one source. Items already in
+// the case are not added again, and items a person rejected or removed stay
+// out. Marks the source with when it was last analysed.
+async function analyzeSource(req, c, s, spend) {
   const { sources, passages } = liveData(c.id);
-  const spend = newSpend();
-  const result = await metered(c.id, "extraction", actor(req), () => ai.extractFromSource({ caseRec: c, sources, source: s, passages }), spend);
+  // Parts already read in an interrupted run are kept on the source until
+  // the whole source succeeds, so a retry pays only for what is left.
+  const saved = Object.fromEntries(store.all("extractParts", { sourceId: s.id }).map((r) => [r.key, r.result]));
+  const keep = (key, got) => {
+    store.insert("extractParts", { caseId: c.id, sourceId: s.id, key, result: got, at: new Date().toISOString() });
+  };
+  const result = await metered(c.id, "extraction", actor(req), () => ai.extractFromSource({ caseRec: c, sources, source: s, passages, done: saved, onPart: keep }), spend);
   const priorA = store.all("assertions", { caseId: c.id });
   const existingText = new Set(priorA.map((a) => a.text.toLowerCase()));
   const rejectedText = new Set(priorA.filter((a) => a.status === "rejected" || !actions.isLive(a)).map((a) => a.text.toLowerCase()));
@@ -1175,6 +1507,7 @@ app.post("/api/sources/:id/analyze", wrap(async (req, res) => {
   let skippedRejected = 0;
   for (const a of result.assertions) {
     if (existingText.has(a.text.toLowerCase())) { if (rejectedText.has(a.text.toLowerCase())) skippedRejected++; continue; }
+    existingText.add(a.text.toLowerCase());
     store.insert("assertions", { caseId: c.id, text: a.text, attributedTo: a.attributed_to, kind: a.kind, method, model: result.model, confidence: a.confidence, support: a.passage_ids, conflicts: [], status: "unreviewed", history: [], createdAt: new Date().toISOString(), createdBy: actor(req).name, fromSource: s.id }, { persist: false });
     nA++;
   }
@@ -1185,9 +1518,83 @@ app.post("/api/sources/:id/analyze", wrap(async (req, res) => {
     store.insert("events", { caseId: c.id, title: e.title, date: e.date, time: e.time, supports: e.passage_ids.map((id) => ({ passageId: id, claimedTime: e.time_text })), state: "unreviewed", location: e.location, actors: e.actors, note: "", method, model: result.model, createdAt: new Date().toISOString(), createdBy: actor(req).name, fromSource: s.id }, { persist: false });
     nE++;
   }
-  store.audit(c.id, actor(req), "source.analyzed", s.id, { mode: result.mode, model: result.model, assertions: nA, events: nE, skippedRejected }, { persist: false });
+  store.update("sources", s.id, { analyzedAt: new Date().toISOString() });
+  store.remove("extractParts", (r) => r.sourceId === s.id);
+  store.audit(c.id, actor(req), "source.analyzed", s.id, { mode: result.mode, model: result.model, assertions: nA, events: nE, skippedRejected, ...(result.reusedParts ? { reusedParts: result.reusedParts } : {}) }, { persist: false });
+  return { mode: result.mode, model: result.model, assertions: nA, events: nE, skippedRejected, ...(result.reusedParts ? { reusedParts: result.reusedParts } : {}) };
+}
+
+app.post("/api/sources/:id/analyze", wrap(async (req, res) => {
+  const s = need("sources", req.params.id);
+  if (s.status !== "processed") throw bad(`Source is "${s.status}" and has no indexed text to analyse.`);
+  const c = need("cases", s.caseId);
+  // With Claude, reading a document again costs as much as the first time and
+  // adds almost nothing (claims already in the case are not added twice), so
+  // it takes an explicit "again". Offline extraction is free and always runs.
+  if (s.analyzedAt && !req.body?.again && ai.aiStatus("extraction").mode === "claude") {
+    return res.json({ mode: "claude", model: null, assertions: 0, events: 0, skippedRejected: 0, upToDate: true, note: "This document was already analysed, so nothing was sent to the model. Extract again to read it once more (this is charged again)." });
+  }
+  const spend = newSpend();
+  const r = await analyzeSource(req, c, s, spend);
   store.save();
-  res.json({ mode: result.mode, model: result.model, assertions: nA, events: nE, skippedRejected, cost: spendOut(spend) });
+  res.json({ ...r, cost: spendOut(spend) });
+}));
+
+// Analyse every processed source not analysed yet, a few at a time: the page
+// calls this again until nothing is left, so a long run shows progress, can
+// be stopped between batches and never outlives one HTTP request. A source
+// analysed before analyzedAt existed counts as analysed if the audit log says so.
+const ANALYZE_BATCH = 10;
+function unanalyzed(caseId) {
+  const done = new Set(store.all("audit", { caseId }).filter((e) => e.action === "source.analyzed").map((e) => e.target));
+  return store.all("sources", { caseId }).filter((s) => s.status === "processed" && !s.analyzedAt && !done.has(s.id));
+}
+app.get("/api/cases/:id/analyze-all", wrap((req, res) => {
+  const c = need("cases", req.params.id);
+  const todo = unanalyzed(c.id);
+  res.json({ remaining: todo.length, estimate: ai.estimateExtraction({ sources: todo, passages: liveData(c.id).passages }) });
+}));
+app.post("/api/cases/:id/analyze-all", wrap(async (req, res) => {
+  const c = need("cases", req.params.id);
+  const todo = unanalyzed(c.id);
+  const batch = todo.slice(0, ANALYZE_BATCH);
+  const spend = newSpend();
+  // maxUsd: the most this batch may spend. A document that might go over it
+  // is left for later rather than started.
+  const maxUsd = req.body?.maxUsd == null ? Infinity : Number(req.body.maxUsd);
+  if (!(maxUsd >= 0)) throw bad("The spending limit must be a number of dollars.");
+  const passages = maxUsd < Infinity ? liveData(c.id).passages : [];
+  const out = { analyzed: 0, assertions: 0, events: 0, skippedRejected: 0, failed: [], mode: null, model: null };
+  for (const [i, s] of batch.entries()) {
+    if (maxUsd < Infinity) {
+      const est = ai.estimateExtraction({ sources: [s], passages });
+      if (!est) throw bad("This model has no known price, so a spending limit cannot be kept. Set the NYAYA_PRICE_ settings.");
+      if (spend.usd + est.high > maxUsd) {
+        out.stopped = `The next document (${s.name}) could go over your spending limit.`;
+        break;
+      }
+    }
+    progress.report({ phase: "extracting", label: `Extracting from ${s.name}`, done: i, total: batch.length });
+    try {
+      const r = await analyzeSource(req, c, s, spend);
+      out.analyzed++;
+      out.assertions += r.assertions;
+      out.events += r.events;
+      out.skippedRejected += r.skippedRejected;
+      out.mode = r.mode;
+      out.model = r.model;
+    } catch (err) {
+      // Claude busy or unreachable (or anything unexpected): stop the batch and
+      // leave the rest for the next call. Only a problem with this one source
+      // (a 4xx answer) marks it, so one bad file does not block the others.
+      const perSource = err.status >= 400 && err.status < 500 && err.status !== 429;
+      if (!perSource) { if (!out.analyzed && !out.failed.length) throw err; out.stopped = err.message; break; }
+      out.failed.push({ id: s.id, name: s.name, error: err.message });
+      store.update("sources", s.id, { analyzedAt: new Date().toISOString(), analyzeError: err.message });
+    }
+  }
+  store.save();
+  res.json({ ...out, remaining: unanalyzed(c.id).length, cost: spendOut(spend) });
 }));
 
 // ---------------------------------------------------------------------------
@@ -1268,28 +1675,82 @@ app.post("/api/cases/:id/ask", wrap(async (req, res) => {
   const question = String(req.body.question || "").trim();
   if (!question) throw bad("question is required");
   const { sources, passages } = liveData(c.id);
+  // The same question about the same record, to the same model, gets the
+  // answer already paid for. Any added, changed or withdrawn source changes
+  // recordFp, and fresh: true asks again anyway.
+  const status = ai.aiStatus("questions");
+  const recordFp = crypto.createHash("sha256").update(`${status.model}\n${sources.filter((s) => s.status === "processed").map((s) => `${s.id}:${s.sha256}`).sort().join("\n")}`).digest("hex");
+  const asked = question.toLowerCase().replace(/\s+/g, " ");
+  if (status.mode === "claude" && !req.body?.fresh) {
+    const prior = store.all("qa", { caseId: c.id }).filter((q) => q.mode === "claude" && q.recordFp === recordFp && q.question.toLowerCase().replace(/\s+/g, " ") === asked).at(-1);
+    if (prior) {
+      store.audit(c.id, actor(req), "nyaya.asked", prior.id, { question, mode: prior.mode, model: prior.model, abstained: prior.abstained, reused: true });
+      return res.json({ ...prior, reused: true, note: "The same question was answered for this exact record, so the saved answer is shown and nothing was sent to the model. Ask with fresh: true to ask again (this is charged)." });
+    }
+  }
   const answer = await metered(c.id, "ask", actor(req), () => ai.answerQuestion({ caseRec: c, sources, passages, question }));
-  const rec = store.insert("qa", { caseId: c.id, question, ...answer, askedBy: actor(req).name, at: new Date().toISOString() });
+  const rec = store.insert("qa", { caseId: c.id, question, ...answer, recordFp, askedBy: actor(req).name, at: new Date().toISOString() });
   store.audit(c.id, actor(req), "nyaya.asked", rec.id, { question, mode: answer.mode, model: answer.model, abstained: answer.abstained });
   res.json(rec);
 }));
 
-app.post("/api/cases/:id/contradictions/scan", wrap(async (req, res) => {
+// What a scan would cover and probably cost. Nothing is sent to the model.
+app.get("/api/cases/:id/contradictions/estimate", wrap((req, res) => {
   const c = need("cases", req.params.id);
   const { sources, passages } = liveData(c.id);
-  // Incremental by default: only sources added or changed since the last
-  // scan are compared (against related passages from the rest of the case).
+  const full = req.query.full === "1" || !c.cxScan;
+  const scanned = c.cxScan?.sources ?? {};
+  const processed = sources.filter((s) => s.status === "processed");
+  const changed = processed.filter((s) => scanned[s.id] !== s.sha256).map((s) => s.id);
+  const saved = Object.fromEntries(store.all("scanSteps", { caseId: c.id }).map((r) => [r.key, r.result]));
+  res.json({
+    mode: ai.aiStatus("contradictions").mode,
+    documents: full ? processed.length : changed.length,
+    estimate: !full && !changed.length ? { low: 0, high: 0 } : ai.estimateScan({ sources, passages, focusSourceIds: full ? null : changed, saved }),
+  });
+}));
+
+app.post("/api/cases/:id/contradictions/scan", wrap(async (req, res) => {
+  const c = need("cases", req.params.id);
+  let { sources, passages } = liveData(c.id);
+  // sourceIds: compare only these documents with each other. The case's scan
+  // record is left alone, so a later scan still covers everything.
+  const only = Array.isArray(req.body?.sourceIds) && req.body.sourceIds.length ? new Set(req.body.sourceIds.map(String)) : null;
+  if (only) {
+    if ([...only].some((id) => !sources.some((s) => s.id === id))) throw bad("One of the chosen sources is not in this case.");
+    sources = sources.filter((s) => only.has(s.id));
+    passages = passages.filter((p) => only.has(p.sourceId));
+  }
+  // Incremental by default: only pairs that involve a source added or changed
+  // since the last scan are looked for.
   // Offline mode costs nothing, so it always rescans everything.
   const processed = sources.filter((s) => s.status === "processed");
   const scanned = c.cxScan?.sources ?? {};
   const changed = processed.filter((s) => scanned[s.id] !== s.sha256).map((s) => s.id);
-  const incremental = ai.aiStatus("contradictions").mode === "claude" && !req.body?.full && Boolean(c.cxScan);
+  const incremental = !only && ai.aiStatus("contradictions").mode === "claude" && !req.body?.full && Boolean(c.cxScan);
   if (incremental && !changed.length) {
     return res.json({ mode: "claude", model: null, found: 0, added: 0, scope: "none", upToDate: true, note: "No sources were added or changed since the last scan, so nothing was sent to the model. Use a full rescan to compare everything again." });
   }
   const spend = newSpend();
-  const result = await metered(c.id, "contradictions", actor(req), () => ai.findContradictions({ caseRec: c, sources, passages, events: live("events", c.id), focusSourceIds: incremental ? changed : null }), spend);
-  store.update("cases", c.id, { cxScan: { at: new Date().toISOString(), sources: Object.fromEntries(processed.map((s) => [s.id, s.sha256])) } });
+  // maxUsd: the most this scan may spend.
+  const maxUsd = Number(req.body?.maxUsd ?? 0);
+  if (!(maxUsd >= 0)) throw bad("The spending limit must be a number of dollars.");
+  const cxAi = ai.aiStatus("contradictions");
+  if (maxUsd > 0 && cxAi.mode === "claude" && !pricing.priceFor(cxAi.model)) throw bad("This model has no known price, so a spending limit cannot be kept. Set the NYAYA_PRICE_ settings.");
+  const budget = maxUsd > 0 ? { max: maxUsd, spent: () => spend.usd } : null;
+  // Finished steps are kept, so nothing is paid for twice: an interrupted scan
+  // continues where it stopped, and a full rescan sends only what is new.
+  const saved = Object.fromEntries(store.all("scanSteps", { caseId: c.id }).map((r) => [r.key, r.result]));
+  const keep = (r) => store.insert("scanSteps", { caseId: c.id, ...r, at: new Date().toISOString() });
+  const known = store.all("contradictions", { caseId: c.id }).filter((x) => x.method === "ai");
+  const listed = known.filter((x) => x.disposition === "open" && actions.isLive(x));
+  const result = await metered(c.id, "contradictions", actor(req), () => ai.findContradictions({ caseRec: c, sources, passages, events: live("events", c.id), focusSourceIds: incremental ? changed : null, saved, keep, known, listed, budget }), spend);
+  const unread = new Set(result.unread ?? []);
+  if (!only) store.update("cases", c.id, { cxScan: { at: new Date().toISOString(), sources: Object.fromEntries(processed.filter((s) => !unread.has(s.id)).map((s) => [s.id, s.sha256])), mode: result.mode, unchecked: (result.unchecked ?? 0) + (incremental ? c.cxScan.unchecked ?? 0 : 0) } });
+  for (const [id, rank] of Object.entries(result.ranks ?? {})) {
+    const x = store.get("contradictions", id);
+    if (x?.disposition === "open") store.update("contradictions", id, { rank, minor: Boolean(x.minor) || rank === "low" });
+  }
   const existing = store.all("contradictions", { caseId: c.id });
   const key = (a, b) => [a, b].sort().join("|");
   const seen = new Set(existing.map((x) => key(x.a, x.b)));
@@ -1308,13 +1769,19 @@ app.post("/api/cases/:id/contradictions/scan", wrap(async (req, res) => {
     if (decided.has(fp)) { alreadyReviewed++; continue; }
     if (pending.has(fp)) continue;
     pending.add(fp);
-    store.insert("contradictions", { caseId: c.id, a: x.passage_a, b: x.passage_b, fp, category: x.category, description: x.description, minor: Boolean(x.minor), disposition: "open", rationale: "", reviewer: null, reviewedAt: null, method: result.mode === "claude" ? "ai" : "heuristic", model: result.model, createdAt: new Date().toISOString(), createdBy: actor(req).name }, { persist: false });
+    // The same difference as one already listed: shown on that one.
+    const first = x.sameAsId && store.get("contradictions", x.sameAsId);
+    if (first) {
+      if (!first.also?.some((y) => y.a === x.passage_a && y.b === x.passage_b)) store.update("contradictions", first.id, { also: [...(first.also ?? []), { a: x.passage_a, b: x.passage_b, description: x.description }] });
+      continue;
+    }
+    store.insert("contradictions", { caseId: c.id, a: x.passage_a, b: x.passage_b, fp, rank: x.rank ?? null, also: x.also ?? [], category: x.category, description: x.description, minor: Boolean(x.minor), disposition: "open", rationale: "", reviewer: null, reviewedAt: null, method: result.mode === "claude" ? "ai" : "heuristic", model: result.model, createdAt: new Date().toISOString(), createdBy: actor(req).name }, { persist: false });
     added++;
   }
-  const scope = incremental ? "incremental" : "full";
-  store.audit(c.id, actor(req), "contradictions.scanned", c.id, { mode: result.mode, model: result.model, found: result.contradictions.length, added, alreadyReviewed, scope, sourcesChecked: incremental ? changed.length : processed.length, minor: result.minor ?? 0 }, { persist: false });
+  const scope = only ? "selected" : incremental ? "incremental" : "full";
+  store.audit(c.id, actor(req), "contradictions.scanned", c.id, { mode: result.mode, model: result.model, found: result.contradictions.length, added, alreadyReviewed, scope, sourcesChecked: incremental ? changed.length : processed.length, minor: result.minor ?? 0, merged: result.merged ?? 0, unchecked: result.unchecked ?? 0 }, { persist: false });
   store.save();
-  res.json({ mode: result.mode, model: result.model, found: result.contradictions.length, added, alreadyReviewed, scope, sourcesChecked: incremental ? changed.length : processed.length, minor: result.minor ?? 0, note: result.note ?? null, cost: spendOut(spend) });
+  res.json({ mode: result.mode, model: result.model, found: result.contradictions.length, added, alreadyReviewed, scope, sourcesChecked: incremental ? changed.length : processed.length, minor: result.minor ?? 0, note: result.note ?? null, again: result.again ?? [], unchecked: result.unchecked ?? 0, merged: result.merged ?? 0, candidates: result.candidates ?? null, slight: result.slight ?? 0, groups: result.groups ?? null, cost: spendOut(spend) });
 }));
 
 app.post("/api/cases/:id/challenge", wrap(async (req, res) => {
@@ -2471,7 +2938,13 @@ app.get("/api/cases/:id/passages/search", wrap((req, res) => {
 app.get("/api/cases/:id/export/report", wrap((req, res) => {
   const c = need("cases", req.params.id);
   const bundle = { case: c, ...caseData(c.id), assertions: live("assertions", c.id), events: live("events", c.id), issues: store.all("issues", { caseId: c.id }).map(issueLaw), contradictions: live("contradictions", c.id), disclosures: store.all("disclosures", { caseId: c.id }) };
-  store.audit(c.id, actor(req), "export.report", c.id, {});
+  // Photos of people only when asked for; sensitive ones are never included.
+  if (req.query.photos === "1") {
+    const current = (c.photos ?? []).filter(photos.isCurrent);
+    const list = current.filter((p) => !p.sensitive && store.fileExists(p.file)).map((p) => ({ ...p, data: store.readFile(p.file).toString("base64") }));
+    bundle.photos = { list, left: current.length - list.length };
+  }
+  store.audit(c.id, actor(req), "export.report", c.id, bundle.photos ? { photos: bundle.photos.list.map((p) => ({ person: p.person, kind: p.kind, photo: p.id })), sensitiveLeftOut: bundle.photos.left } : {});
   // The report is a standalone page built from case text: styles only, no scripts.
   res.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-modals allow-popups allow-popups-to-escape-sandbox").type("html").send(renderReport(bundle));
 }));
@@ -2517,6 +2990,10 @@ app.post("/api/admin/reseed", wrap(async (req, res) => {
   res.json({ ok: true, backup });
 }));
 
+// Automatic accounts (SCIM 2.0) for the agency's identity provider. Outside
+// /api: it uses the office's bearer token, never a browser session.
+app.use("/scim/v2", scim.router({ store, rateLimit: compliance.rateLimit, endSessions: (id) => { auth.endAllSessions(id); mfa.endTicketsFor(id); } }));
+
 // ---------------------------------------------------------------------------
 const dist = path.resolve(here, "..", "web", "dist");
 if (fs.existsSync(dist)) {
@@ -2524,7 +3001,7 @@ if (fs.existsSync(dist)) {
   // the service worker or manifest reaches installed copies at once.
   const APP_FILES = /[\\/](?:sw\.js|manifest\.webmanifest|offline\.html)$/;
   app.use(express.static(dist, { setHeaders: (res, file) => { if (APP_FILES.test(file)) res.set("Cache-Control", "no-cache"); } }));
-  app.get(/^(?!\/api).*/, (req, res) => res.sendFile(path.join(dist, "index.html")));
+  app.get(/^(?!\/api|\/scim).*/, (req, res) => res.sendFile(path.join(dist, "index.html")));
 }
 
 app.use("/api", (req, res) => res.status(404).json({ error: "Not found" }));
@@ -2539,7 +3016,7 @@ app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   else if (err.type === "entity.too.large") message = "Request body too large.";
   else if (err instanceof multer.MulterError) {
     status = err.code === "LIMIT_FILE_SIZE" ? 413 : 400;
-    message = err.code === "LIMIT_FILE_SIZE" ? "File too large (50 MB per file)." : err.code === "LIMIT_FILE_COUNT" ? "Too many files (50 per upload)." : `Upload rejected: ${err.message}`;
+    message = err.code === "LIMIT_FILE_SIZE" ? `File too large (${MAX_FILE_MB} MB per file).` : err.code === "LIMIT_FILE_COUNT" ? "Too many files (50 per upload)." : `Upload rejected: ${err.message}`;
   } else if (status < 500) message = err.expose ? err.message : "Bad request.";
   if (status >= 500) console.error(err);
   res.status(status).json({ error: message });

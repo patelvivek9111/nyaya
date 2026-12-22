@@ -175,3 +175,13 @@ test("adversarialReview offline returns the five fixed prompts with no citations
   assert.deepEqual(r.items.map((i) => i.category), ["alternative_explanation", "facts_that_do_not_fit", "untested_assumption", "missing_evidence", "next_question"]);
   assert.ok(r.items.every((i) => i.passage_ids.length === 0));
 });
+
+test("a long source is split into parts for extraction, in order, with nothing lost", () => {
+  const own = Array.from({ length: 50 }, (_, i) => ({ id: `SRC-x.p${i}`, page: i + 1, text: "w".repeat(3000) }));
+  const parts = ai.extractParts(own, 40_000);
+  assert.equal(parts.length, 4);
+  assert.ok(parts.every((p) => p.reduce((n, x) => n + x.text.length, 0) <= 40_000));
+  assert.deepEqual(parts.flat().map((p) => p.id), own.map((p) => p.id));
+  assert.equal(ai.extractParts([{ id: "a", page: 1, text: "x".repeat(90_000) }], 40_000).length, 1, "one huge passage stays whole");
+  assert.equal(ai.extractParts(own.slice(0, 3), 40_000).length, 1, "a short source is one call");
+});

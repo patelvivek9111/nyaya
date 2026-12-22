@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Lock, UserPlus, X, CalendarClock, CircleAlert, Download, FileQuestion, FileText, Flag, GitCompareArrows, History, Landmark, Scale, ShieldAlert } from "lucide-react";
+import { Check, ListChecks, Lock, UserPlus, X, CalendarClock, CircleAlert, Download, FileQuestion, FileText, Flag, GitCompareArrows, History, Landmark, Scale, ShieldAlert } from "lucide-react";
 import { api, getIdentity } from "../api.js";
 import { HistoryButton } from "../History.jsx";
 import { Avatar, Cite, ErrorNote, Modal, Notice, PageHead, Pill, fmtDate, fmtUsd, label, useAction, useCase } from "../ui.jsx";
@@ -130,6 +130,8 @@ export default function Overview() {
   const ctx = useCase();
   const { c } = ctx;
   const base = `#/case/${c.id}`;
+  const [withPhotos, setWithPhotos] = useState(false);
+  const reportPhotos = (c.photos ?? []).filter((p) => !p.archivedAt && (p.status ?? "approved") === "approved");
   const notProcessed = ctx.sources.filter((s) => !["processed", "duplicate", "retracted"].includes(s.status));
   const staleItems = [
     ...ctx.assertions.filter((a) => a.staleReasons).map((a) => ({ id: a.id, title: a.text, tab: "assertions", why: a.staleReasons })),
@@ -146,12 +148,26 @@ export default function Overview() {
   const pendingDq = ctx.disclosures.filter((d) => d.status === "pending_review" || d.status === "needs_supervisor");
   const missing = (c.expected || []).filter((x) => x.status === "missing");
   const days = (d) => Math.ceil((new Date(d) - new Date()) / 86400000);
-  const nothing = !staleItems.length && !notProcessed.length && !missing.length && !disputed.length && !flagged.length && !pendingDq.length && !openCx.length;
+  const nothing = !staleItems.length && !notProcessed.length && !missing.length && !disputed.length && !flagged.length && !pendingDq.length && !openCx.length && !pendingA.length;
+  // The first things to do in a new case, until each has been done once.
+  const read = ctx.sources.some((s) => s.analyzedAt);
+  const steps = [
+    [ctx.sources.length > 0, "Add the documents", "evidence", "Reports, statements, transcripts, emails. Scans and recordings can be added too."],
+    [read, "Extract the facts", "evidence", "Nyaya reads each document and suggests facts and events, each tied to its passage."],
+    [ctx.assertions.some((a) => a.status !== "unreviewed"), "Review what it found", "assertions", "Accept, edit or reject. Only facts you accept or edit reach a report or draft."],
+    [Boolean(c.cxScan), "Look for contradictions", "contradictions", "Compares the documents with each other."],
+  ];
+  const starting = !c.disposed && steps.some(([done]) => !done);
 
   return (
     <>
       <PageHead eyebrow={c.mode === "prosecution" ? "Nyaya Prosecution" : "Nyaya Professional"} title={c.title}>
-        <button className="btn" onClick={() => api.openHtml(`/api/cases/${c.id}/export/report`)}><FileText />Case report</button>
+        <button className="btn" onClick={() => api.openHtml(`/api/cases/${c.id}/export/report${withPhotos ? "?photos=1" : ""}`)}><FileText />Case report</button>
+        {reportPhotos.length > 0 && (
+          <label className="row small" title="Sensitive photos (victims, minors) are always left out. Including photos is recorded in the audit log.">
+            <input type="checkbox" checked={withPhotos} onChange={(e) => setWithPhotos(e.target.checked)} />Include photos
+          </label>
+        )}
         <button className="btn" onClick={() => api.download(`/api/cases/${c.id}/export/ledger.csv`, `${c.caseNumber || c.id}-ledger.csv`)}><Download />Ledger</button>
         <button className="btn" onClick={() => api.download(`/api/cases/${c.id}/export/manifest.csv`, `${c.caseNumber || c.id}-manifest.csv`)}><Download />Manifest</button>
         <HistoryButton id={c.id} className="btn" title="Case details and board history" />
@@ -164,6 +180,16 @@ export default function Overview() {
         <span>{c.status}</span>
       </div>
 
+      {starting && (
+        <section className="panel first-steps">
+          <div className="panel-head"><h2>Getting started</h2><span className="muted small ml-auto">{steps.filter(([done]) => done).length} of {steps.length} done</span></div>
+          <ol>
+            {steps.map(([done, t, tab, why]) => (
+              <li key={t} className={done ? "done" : ""}><span className="step-mark" aria-hidden>{done ? <Check /> : null}</span><div>{done ? <span>{t}<span className="sr-only"> (done)</span></span> : <a href={`${base}/${tab}`}>{t}</a>}{!done && <div className="muted small">{why}</div>}</div></li>
+            ))}
+          </ol>
+        </section>
+      )}
       <div className="stats">
         <Stat n={ctx.sources.length} label="Sources received" href={`${base}/evidence`} />
         <Stat n={notProcessed.length} label="Not processed" tone="bad" href={`${base}/evidence`} />
@@ -181,17 +207,18 @@ export default function Overview() {
               <Attn key={s.id} icon={CircleAlert} tone="bad" title={<button className="link plain" onClick={() => ctx.openSource(s.id)}>{s.name}</button>} sub={`${label(s.status)} · ${s.error ?? ""}`} />
             ))}
             {staleItems.slice(0, 6).map((x) => <Attn key={x.id} icon={History} tone="warn" title={<a href={`${base}/${x.tab}`}>Out of date: {x.title.length > 90 ? x.title.slice(0, 88) + "…" : x.title}</a>} sub={x.why.map((r) => r.text).join(" ")} />)}
-            {staleItems.length > 6 && <li className="muted small">{staleItems.length - 6} more out-of-date items.</li>}
+            {staleItems.length > 6 && <li className="muted small" style={{ display: "block" }}>{staleItems.length - 6} more out-of-date items.</li>}
             {missing.map((x) => <Attn key={x.label} icon={FileQuestion} tone="warn" title={`Not yet received: ${x.label}`} sub={x.note} />)}
             {disputed.map((e) => <Attn key={e.id} icon={CalendarClock} tone="bad" title={<a href={`${base}/timeline`}>Disputed: {e.title}</a>} sub={e.note} />)}
             {openCx.slice(0, 4).map((x) => <Attn key={x.id} icon={GitCompareArrows} tone="warn" title={<a href={`${base}/contradictions`}>{label(x.category)}</a>} sub={x.description} />)}
+            {pendingA.length > 0 && <Attn icon={ListChecks} tone="warn" title={<a href={`${base}/assertions`}>{pendingA.length} assertion{pendingA.length === 1 ? "" : "s"} to review</a>} sub="Not used in reports or drafts until someone accepts or edits them." />}
             {flagged.map((a) => <Attn key={a.id} icon={Flag} tone="warn" title={a.text} sub={a.history.at(-1)?.note} />)}
             {pendingDq.map((d) => (
               <Attn key={d.id} icon={ShieldAlert} tone="info" title={`${label(d.concern)} — ${label(d.status).toLowerCase()}`} sub={d.note}>
                 <div style={{ marginTop: 6 }}><Cite id={d.passageId} compact /></div>
               </Attn>
             ))}
-            {nothing && <li className="muted">Nothing outstanding.</li>}
+            {nothing && <li className="muted" style={{ display: "block" }}>Nothing outstanding.</li>}
           </ul>
         </section>
         <div className="stack">

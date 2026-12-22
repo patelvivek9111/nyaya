@@ -1,0 +1,31 @@
+{
+  "note": "Search test: each question names the page that answers it. Written from randomly sampled pages, worded differently from the text. Odd ids were used while tuning passage selection; even ids were held out. known: failures found by the 22 Dec 2026 paid run.",
+  "questions": [
+    { "id": "s1", "q": "Why did the training officer take the pistol away from the trainee?", "no": "06", "page": 60, "has": "retrieve the firearm" },
+    { "id": "s2", "q": "Was the trainee able to sign in to the computer in the patrol car?", "no": "05", "page": 26, "has": "log on" },
+    { "id": "s3", "q": "What was Goldsborough told at the scene about how many bullets were fired?", "no": "07", "page": 26, "has": "discharged one round" },
+    { "id": "s4", "q": "What did Goldsborough first think had caused the man's injuries?", "no": "12", "page": 34, "has": "bloodied" },
+    { "id": "s5", "q": "Why did Goldsborough's own camera fail to record?", "no": "07", "page": 27, "has": "hard enough" },
+    { "id": "s6", "q": "Did Goldsborough give permission for the pair to respond?", "no": "07", "page": 8, "has": "can we go to that call" },
+    { "id": "s7", "q": "Who performed chest compressions, according to Gasanyan?", "no": "14", "page": 19, "has": "CPR" },
+    { "id": "s8", "q": "What condition was the wounded man in when Valderrama reached him?", "no": "13", "page": 39, "has": "choking" },
+    { "id": "s9", "q": "Did Goldsborough warn his partner that the suspects might run on foot?", "no": "08", "page": 8, "has": "bail" },
+    { "id": "s10", "q": "Is it safe to bring a police car right next to a suspect's door, according to Ly?", "no": "16", "page": 11, "has": "right alongside" },
+    { "id": "s11", "q": "How should a trainer set an example for new officers?", "no": "09", "page": 5, "has": "role model" },
+    { "id": "s12", "q": "How does the driving instructor define a chase?", "no": "17", "page": 7, "has": "definition of a pursuit" },
+    { "id": "s13", "q": "Did the first aid given match how officers are taught?", "no": "18", "page": 10, "has": "consistent" },
+    { "id": "s14", "q": "When can an officer assume a person is dead and not attempt resuscitation?", "no": "18", "page": 4, "has": "decapitation" },
+    { "id": "s15", "q": "What did people who live or work nearby hear?", "no": "20", "page": 9, "has": "crash and gunshot" },
+    { "id": "s16", "q": "Did the family say police had kept them informed?", "no": "24", "page": 5, "has": "stepfather" },
+    { "id": "s17", "q": "May male and female arrestees ride in the same car?", "no": "04", "page": 3, "has": "transported together" },
+    { "id": "s18", "q": "What did the shooter tell Homicide detectives about the man's hands?", "no": "24", "page": 3, "has": "reach behind" },
+    { "id": "s19", "q": "Was the trainee asked whether the gun went off by mistake?", "no": "22", "page": 4, "has": "accident" },
+    { "id": "s20", "q": "How should several officers divide up the work of treating a wounded person?", "no": "18", "page": 19, "has": "Controlling bleeding" },
+    { "id": "s21", "q": "At what time did dispatch close the call?", "no": "01", "page": 13, "has": "CLOSE:" },
+    { "id": "s22", "q": "Why was the witness lineup not completed?", "no": "03", "page": 11, "has": "refused to participate" },
+    { "id": "s23", "q": "How well was the trainee learning after three days, in Talusan's view?", "no": "11", "page": 177, "has": "three days" },
+    { "id": "s24", "q": "How did the man come out of the van, according to Talusan?", "no": "11", "page": 131, "has": "stumbling" },
+    { "id": "k1", "known": true, "q": "What time was the original robbery call received, and what vehicle was taken?", "no": "01", "page": 13, "has": "INITIATE: 10:30:12" },
+    { "id": "k16", "known": true, "q": "Could Sergeant Goldsborough identify the officers in the car that took over the pursuit?", "no": "07", "page": 19, "has": "saw their faces" }
+  ]
+}

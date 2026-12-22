@@ -1,0 +1,22 @@
+{
+  "at": "2026-12-22T18:25:20.171Z",
+  "passages": 4689,
+  "problems": [
+    "q16: answer not among the passages Claude is shown"
+  ],
+  "leaks": 9,
+  "shown": 15,
+  "est": {
+    "extraction": {
+      "calls": 80,
+      "inputChars": 2062791
+    },
+    "contradictions": {
+      "calls": 17
+    },
+    "questions": {
+      "calls": 18,
+      "inputChars": 3247443
+    }
+  }
+}

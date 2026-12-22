@@ -23,7 +23,7 @@ export default function Challenge() {
     <>
       <PageHead title="Challenge review" sub="A structured challenge to the working theory, of the kind a careful opposing reviewer would raise. It does not rate the case, assess guilt or liability, or recommend charges, pleas or settlement." />
       <div className="composer">
-        <textarea rows={3} value={theory} onChange={(e) => setTheory(e.target.value)} placeholder="State the working theory (optional). For example: Hale entered 2218 Alder Court through the rear door and took the laptop and jewelry." />
+        <textarea rows={3} value={theory} onChange={(e) => setTheory(e.target.value)} placeholder="State the working theory (optional). For example: the driver ran the red light and could have stopped in time." />
         <div className="composer-foot"><span className="muted small">Optional. Leave blank to challenge the case record as a whole.</span><button className="btn primary ml-auto" disabled={busy} onClick={go}><Crosshair />{busy ? "Reviewing…" : "Challenge it"}</button></div>
       </div>
       <Working tracked={tracked} idleLabel="Reviewing the record" />

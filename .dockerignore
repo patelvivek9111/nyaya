@@ -1,0 +1,12 @@
+# Only what the image needs. Case data, keys and .env never go in.
+*
+!package.json
+!package-lock.json
+!vite.config.js
+!web
+web/dist
+!server
+!law
+**/.env
+**/*.key
+**/*.db

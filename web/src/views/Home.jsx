@@ -3,8 +3,9 @@ import { ChevronRight, Fingerprint, Plus, RefreshCw, Scale, Waypoints } from "lu
 import { api, getIdentity, setCurrentUser } from "../api.js";
 import { ErrorNote, Modal, Notice, Seg, go, useAction } from "../ui.jsx";
 
-export function NewCase({ onClose, reload }) {
-  const [f, setF] = useState({ mode: "prosecution", title: "", caseNumber: "", jurisdiction: "", matterType: "", lawState: "" });
+export function NewCase({ onClose, reload, cases = [] }) {
+  // The office's usual kind of case; a first case has none, so it is chosen.
+  const [f, setF] = useState({ mode: cases[0]?.mode ?? "", title: "", caseNumber: "", jurisdiction: "", matterType: "", lawState: "" });
   const [office, setOffice] = useState(null);
   useEffect(() => { api.get("/api/office").then((o) => { setOffice(o); setF((x) => ({ ...x, lawState: x.lawState || o.office.homeState })); }).catch(() => {}); }, []);
   const { busy, error, run } = useAction();
@@ -13,12 +14,12 @@ export function NewCase({ onClose, reload }) {
     <Modal title="Open a new case" onClose={onClose}>
       <div className="mode-pick" role="radiogroup" aria-label="Product">
         {[["prosecution", "Prosecution", "Criminal case for a prosecution office"], ["professional", "Professional", "Matter for a law firm or attorney"]].map(([v, t, d]) => (
-          <button key={v} role="radio" aria-checked={f.mode === v} className={f.mode === v ? "on" : ""} onClick={() => setF({ ...f, mode: v })}>
+          <button key={v} type="button" role="radio" aria-checked={f.mode === v} className={f.mode === v ? "on" : ""} onClick={() => setF({ ...f, mode: v })}>
             <strong>{t}</strong><span>{d}</span>
           </button>
         ))}
       </div>
-      <label className="field">Title<input autoFocus value={f.title} onChange={set("title")} placeholder={f.mode === "prosecution" ? "People v. …" : "Client v. …"} /></label>
+      <label className="field">Title<input autoFocus value={f.title} onChange={set("title")} placeholder={f.mode === "professional" ? "Client v. …" : "People v. …"} /></label>
       <div className="form-row">
         <label className="field">Case / matter number<input value={f.caseNumber} onChange={set("caseNumber")} /></label>
         <label className="field">Court / jurisdiction<input value={f.jurisdiction} onChange={set("jurisdiction")} placeholder="e.g. Superior Court, Riverbend County" /></label>
@@ -28,11 +29,12 @@ export function NewCase({ onClose, reload }) {
           {(office?.jurisdictions ?? []).map((j) => <option key={j.code} value={j.code}>{j.name}{j.code === office.office.homeState ? " (office default)" : j.law === "live" ? " (live lookup)" : ""}</option>)}
         </select>
       </label>
-      <label className="field">{f.mode === "prosecution" ? "Charge(s)" : "Matter type"}<input value={f.matterType} onChange={set("matterType")} /></label>
+      <label className="field">{f.mode === "professional" ? "Matter type" : "Charge(s)"}<input value={f.matterType} onChange={set("matterType")} /></label>
+      {!f.mode && f.title.trim() && <p className="small t-warn">Choose Prosecution or Professional above. It cannot be changed later.</p>}
       <ErrorNote error={error} />
       <div className="modal-actions">
         <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn primary" disabled={busy || !f.title.trim()} onClick={() => run(async () => {
+        <button className="btn primary" disabled={busy || !f.title.trim() || !f.mode} onClick={() => run(async () => {
           const c = await api.post("/api/cases", f.lawState ? f : { ...f, lawState: undefined });
           await reload();
           onClose();
@@ -148,6 +150,9 @@ export default function Home({ cases, reload, status, onNew }) {
           </Notice>
         )}
         <div className="case-list">
+          {me.admin && !me.office?.demo && !cases.length && (
+            <Notice><strong>New office.</strong> Add the people who will use Nyaya under <a href="#/admin">Office administration</a>, then open the first case. To try it out first, use documents that are not confidential.</Notice>
+          )}
           {shown.map((c) => <CaseRow key={c.id} c={c} />)}
           {!shown.length && <div className="empty" style={{ border: 0 }}><strong>No cases yet</strong>Open a new case to start adding evidence.</div>}
         </div>
@@ -162,7 +167,9 @@ export default function Home({ cases, reload, status, onNew }) {
       </div>
 
       <p className="footnote">
-        Demo cases are entirely fictional. This is a pilot prototype: sign-in is local demo accounts (no SSO yet), and there is no tenant isolation or encryption at rest. Do not load real client or criminal justice information.
+        {me.office?.demo
+          ? "This is a demo office. Its cases are entirely fictional; do not add real client or criminal justice information here."
+          : "Pilot version. Nyaya can miss facts and conflicts, and it does not give legal advice: check every point against the source before relying on it. It has not been assessed for criminal justice information (CJIS)."}
       </p>
     </div>
   );

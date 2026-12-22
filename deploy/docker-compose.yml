@@ -1,0 +1,52 @@
+# Nyaya behind Caddy, which gets and renews the HTTPS certificate by itself.
+# Use deploy/nyaya.sh rather than calling docker compose directly: it makes
+# the keys and stops the server when a command needs it stopped.
+name: nyaya
+
+services:
+  app:
+    build: ..
+    image: nyaya-app
+    restart: unless-stopped
+    env_file: ./nyaya.env
+    environment:
+      NYAYA_TRUST_PROXY: "1"
+      NYAYA_SECURE_COOKIES: "1"
+      NYAYA_REQUIRE_MFA: "1"
+      NYAYA_DATA_KEY_FILE: /run/secrets/data_key
+      NYAYA_BACKUP_DIR: /backups/nyaya
+      NYAYA_ANCHOR_DIR: /backups/anchors
+      # Lets the command-line tools see a server running in another container.
+      NYAYA_SERVER_HOST: app
+    secrets: [data_key]
+    volumes:
+      - data:/data
+      - ${NYAYA_BACKUPS:-./backups}:/backups
+    # Reachable only by Caddy, never from outside.
+    expose: ["8787"]
+    read_only: true
+    tmpfs: ["/tmp:size=2g"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 30s
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [app]
+    environment:
+      NYAYA_DOMAIN: ${NYAYA_DOMAIN:?Set NYAYA_DOMAIN in deploy/.env}
+    ports:
+      - "${NYAYA_HTTP_PORT:-80}:80"
+      - "${NYAYA_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+
+secrets:
+  data_key:
+    file: ./secrets/data_key
+
+volumes:
+  data:
+  caddy:
